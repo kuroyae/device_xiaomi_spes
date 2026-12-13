@@ -9,8 +9,8 @@ sleep 1
 # Remove pixel headers to avoid conflicts
 rm -rf hardware/google/pixel/kernel_headers/Android.bp
 
-# Remove hardware/lineage/compat to avoid conflicts
-rm -rf hardware/lineage/compat/Android.bp
+# Remove hardware/arrow/compat to avoid conflicts
+rm -rf hardware/arrow/compat/Android.bp
 
 # Clone kernel/vendortree/xiaomi-hardware (idempotent: co san thi khong clone lai,
 # de chay lai build.sh khong loi "already exists and is not an empty directory")
