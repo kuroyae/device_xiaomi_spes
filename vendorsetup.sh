@@ -12,6 +12,15 @@ rm -rf hardware/google/pixel/kernel_headers/Android.bp
 # Remove hardware/arrow/compat to avoid conflicts
 rm -rf hardware/arrow/compat/Android.bp
 
+# Drop Arrow stock apps: PRODUCT_PACKAGES_REMOVE in arrow_spes.mk does not
+# strip these (they survived into the built ROM), because vendor/arrow adds
+# them in config/packages.mk. Remove the names there and delete the sources
+# so they are neither built nor installed.
+if [ -f vendor/arrow/config/packages.mk ]; then
+    sed -i -E '/^[[:space:]]*(ExactCalculator|GameSpace|OmniJaws|ParallelSpace|Seedvault|SimpleCalendar|SimpleGallery)([[:space:]]|\\|$)/d' vendor/arrow/config/packages.mk
+fi
+rm -rf packages/apps/ExactCalculator packages/apps/GameSpace packages/apps/ParallelSpace packages/apps/Seedvault packages/apps/SimpleCalendar packages/apps/SimpleGallery packages/services/OmniJaws
+
 # Clone kernel/vendortree/xiaomi-hardware (idempotent: co san thi khong clone lai,
 # de chay lai build.sh khong loi "already exists and is not an empty directory")
 echo -e "${color}Setup kernel,vendor,xiaomi-hardware tree ${end}"

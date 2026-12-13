@@ -15,7 +15,11 @@ $(call inherit-product, device/xiaomi/spes/device.mk)
 $(call inherit-product, vendor/arrow/config/common.mk)
 TARGET_BOOT_ANIMATION_RES := 1080
 
-# Trim junk GApps shipped by the Arrow gapps vendor
+# Trim junk GApps shipped by the Arrow gapps vendor.
+# NOTE: Arrow stock apps (ExactCalculator/GameSpace/OmniJaws/ParallelSpace/
+# Seedvault/SimpleCalendar/SimpleGallery) are NOT trimmed here -
+# PRODUCT_PACKAGES_REMOVE does not strip them from the built ROM (verified).
+# They are removed in vendorsetup.sh instead.
 PRODUCT_PACKAGES_REMOVE += \
     AndroidAutoStub \
     CalculatorGoogle \
@@ -23,9 +27,7 @@ PRODUCT_PACKAGES_REMOVE += \
     DeviceIntelligenceNetworkPrebuilt \
     DevicePersonalizationPrebuiltPixel2020 \
     DuckDuckGo \
-    ExactCalculator \
     FilesPrebuilt \
-    GameSpace \
     Gmail2 \
     GoogleContacts \
     GoogleDialer \
@@ -34,11 +36,6 @@ PRODUCT_PACKAGES_REMOVE += \
     GooglePrintRecommendationService \
     GoogleRestore \
     Messages \
-    OmniJaws \
-    ParallelSpace \
-    Seedvault \
-    SimpleCalendar \
-    SimpleGallery \
     SpeechServicesByGoogle \
     Turbo \
     Velvet \
