@@ -1,2 +1,5 @@
-allow vendor_hal_rcsservice vendor_diag_device:chr_file rw_file_perms;
+# The spes imsrcsd blob registers IMS Factory, UCE, IMS CM and CallInfo.
+# Use the same network-capable server macro as Bengal imsservice.te.
+hal_server_domain_bypass(vendor_hal_rcsservice, vendor_hal_imsfactory)
 
+allow vendor_hal_rcsservice vendor_diag_device:chr_file rw_file_perms;
