@@ -31,14 +31,6 @@ PRODUCT_GMS_CLIENTID_BASE := android-xiaomi
 
 DEVICE_MAINTAINER := kuroyam1
 
-# Hardware Description
-ro.ext.maintainer=kuroyam1
-ro.ext.model=spes
-ro.ext.processor=Snapdragon 680
-ro.ext.battery=5000
-ro.ext.camera.front=13 MP
-ro.ext.camera.rear=50MP 8MP 2MP 2MP
-
 ARROW_GAPPS := true
 WITH_GMS := true
 
