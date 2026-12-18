@@ -1,0 +1,63 @@
+diff --git a/common/gapps.mk b/common/gapps.mk
+index 853e40c..84f2cc5 100644
+--- a/common/gapps.mk
++++ b/common/gapps.mk
+@@ -55 +55,8 @@ PRODUCT_PRODUCT_PROPERTIES += \
+     ro.atrace.core.services=com.google.android.gms,com.google.android.gms.ui,com.google.android.gms.persistent
++
++# Filter after common-vendor.mk has populated the package list.
++ifeq ($(TARGET_PRODUCT),arrow_spes)
++include device/xiaomi/spes/trim-gapps.mk
++PRODUCT_PACKAGES := $(filter-out $(SPES_GAPPS_EXCLUDE) TelecommConfigOverlay,$(PRODUCT_PACKAGES))
++PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST := $(filter-out system/app/GooglePrintRecommendationService/%,$(PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST))
++endif
+diff --git a/common/overlay/packages/services/Telephony/res/values/config.xml b/common/overlay/packages/services/Telephony/res/values/config.xml
+index 1a5b1c1..e370162 100644
+--- a/common/overlay/packages/services/Telephony/res/values/config.xml
++++ b/common/overlay/packages/services/Telephony/res/values/config.xml
+@@ -18,6 +18,6 @@
+     <!-- Package name for the default in-call UI and dialer [DO NOT TRANSLATE] -->
+-    <string name="ui_default_package" translatable="false">com.google.android.dialer</string>
++    <string name="ui_default_package" translatable="false">com.android.dialer</string>
+
+     <!-- Class name for the default main Dialer activity -->
+-    <string name="dialer_default_class">com.google.android.dialer.extensions.GoogleDialtactsActivity</string>
++    <string name="dialer_default_class">com.android.dialer.DialtactsActivity</string>
+
+diff --git a/common/rro_overlays/GmsConfigOverlay/res/values/config.xml b/common/rro_overlays/GmsConfigOverlay/res/values/config.xml
+index aae6ed9..ed4c6f6 100644
+--- a/common/rro_overlays/GmsConfigOverlay/res/values/config.xml
++++ b/common/rro_overlays/GmsConfigOverlay/res/values/config.xml
+@@ -25,3 +25,3 @@
+          the platform will search for an SMS app and use that (if there is one)-->
+-    <string name="config_defaultSms" translatable="false">com.google.android.apps.messaging</string>
++    <string name="config_defaultSms" translatable="false">com.android.messaging</string>
+
+@@ -30,9 +30,9 @@
+          does not support other messaging apps at this time. -->
+-    <string name="default_sms_application" translatable="false">com.google.android.apps.messaging</string>
++    <string name="default_sms_application" translatable="false">com.android.messaging</string>
+ 	
+     <!-- The name of the package that will hold the dialer role by default. -->
+-    <string name="config_defaultDialer" translatable="false">com.google.android.dialer</string>
++    <string name="config_defaultDialer" translatable="false">com.android.dialer</string>
+
+     <!-- The name of the package that will hold the system contacts role. -->
+-    <string name="config_systemContacts" translatable="false">com.google.android.contacts</string>
++    <string name="config_systemContacts" translatable="false">com.android.contacts</string>
+ 	
+@@ -61,3 +61,3 @@
+         <item>com.google.android.apps.pixelmigrate</item>
+-        <item>com.google.android.dialer</item>
++        <item>com.android.dialer</item>
+         <item>com.google.android.apps.restore</item>
+@@ -72,3 +72,3 @@
+     <!-- Colon separated list of package names that should be granted DND access -->
+-    <string name="config_defaultDndAccessPackages" translatable="false">com.google.android.gms:com.google.android.apps.wellbeing:com.google.android.dialer</string>
++    <string name="config_defaultDndAccessPackages" translatable="false">com.google.android.gms:com.google.android.apps.wellbeing:com.android.dialer</string>
+
+@@ -106,3 +106,3 @@
+         <!-- Google apps -->
+-        <item>com.google.android.dialer</item>
++        <item>com.android.dialer</item>
+     </string-array>

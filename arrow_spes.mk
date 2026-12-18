@@ -15,32 +15,10 @@ $(call inherit-product, device/xiaomi/spes/device.mk)
 $(call inherit-product, vendor/arrow/config/common.mk)
 TARGET_BOOT_ANIMATION_RES := 1080
 
-# Trim junk GApps shipped by the Arrow gapps vendor.
-# NOTE: Arrow stock apps (ExactCalculator/GameSpace/OmniJaws/ParallelSpace/
-# Seedvault/SimpleCalendar/SimpleGallery) are NOT trimmed here -
-# PRODUCT_PACKAGES_REMOVE does not strip them from the built ROM (verified).
-# They are removed in vendorsetup.sh instead.
-PRODUCT_PACKAGES_REMOVE += \
-    AndroidAutoStub \
-    CalculatorGoogle \
-    CalendarGoogle \
-    DeviceIntelligenceNetworkPrebuilt \
-    DevicePersonalizationPrebuiltPixel2020 \
-    DuckDuckGo \
-    FilesPrebuilt \
-    Gmail2 \
-    GoogleContacts \
-    GoogleDialer \
-    GoogleFeedback \
-    GoogleLocationHistory \
-    GooglePrintRecommendationService \
-    GoogleRestore \
-    Messages \
-    SpeechServicesByGoogle \
-    Turbo \
-    Velvet \
-    Wellbeing \
-    talkback
+# Use AOSP apps for calls, contacts and SMS.
+PRODUCT_PACKAGES += Dialer Contacts messaging
+
+include vendor/extra/product.mk
 
 # Product Specifics
 PRODUCT_NAME := arrow_spes
@@ -52,6 +30,17 @@ PRODUCT_MANUFACTURER := Xiaomi
 PRODUCT_GMS_CLIENTID_BASE := android-xiaomi
 
 DEVICE_MAINTAINER := kuroyam1
+
+# Hardware Description
+ro.ext.maintainer=kuroyam1
+ro.ext.model=spes
+ro.ext.processor=Snapdragon 680
+ro.ext.battery=5000
+ro.ext.camera.front=13 MP
+ro.ext.camera.rear=50MP 8MP 2MP 2MP
+
+ARROW_GAPPS := true
+WITH_GMS := true
 
 # Overlay
 DEVICE_PACKAGE_OVERLAYS += $(LOCAL_PATH)/overlay-lineage

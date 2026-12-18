@@ -28,3 +28,15 @@ echo -e "${color}Setup kernel,vendor,xiaomi-hardware tree ${end}"
 [ -d vendor/xiaomi/spes ] || git clone --depth=1 https://github.com/kuroyam1/vendor_xiaomi_spes.git -b 13.0 vendor/xiaomi/spes
 [ -d hardware/xiaomi ] || git clone --depth=1 https://github.com/ArrowOS-Devices/android_hardware_xiaomi.git -b arrow-13.1 hardware/xiaomi
 [ -d vendor/gapps ] || git clone --depth=1 https://gitlab.com/arrowos-project/android_vendor_gapps.git -b arrow-13.1 vendor/gapps
+
+# The unused Dolby tree references libbase_shim, absent on this branch.
+if [ -d vendor/lunaris/dolby ]; then
+    touch vendor/lunaris/dolby/.find-ignore
+fi
+
+# Apply the GApps changes once, including after a fresh repo sync.
+spes_patch="$PWD/device/xiaomi/spes/patches/arrow-gapps.patch"
+if ! git -C vendor/gapps apply --reverse --check "$spes_patch" 2>/dev/null; then
+    git -C vendor/gapps apply "$spes_patch" || return 1
+fi
+unset spes_patch
