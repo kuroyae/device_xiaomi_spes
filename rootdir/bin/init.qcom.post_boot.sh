@@ -82,6 +82,9 @@ echo N > /sys/module/lpm_levels/system/perf/perf-l2-gdhs/idle_enabled
 echo N > /sys/module/lpm_levels/system/pwr/pwr-l2-gdhs/suspend_enabled
 echo N > /sys/module/lpm_levels/system/perf/perf-l2-gdhs/suspend_enabled
 
+# The Qualcomm init shell owns the VM watermark tuning.
+echo 20 > /proc/sys/vm/watermark_scale_factor
+
 setprop vendor.post_boot.parsed 1
 
 # power/perf tunings for khaje
