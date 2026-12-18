@@ -82,6 +82,8 @@ on post-fs-data
     # Fingerprint
     mkdir /data/vendor/fpc 0777 system system
     mkdir /data/vendor/goodix 0777 system system
+    # The fingerprint HAL can create files, but not the statistics directory.
+    mkdir /data/vendor/goodix/gf_data 0700 system system
 
      # Camera duacal calibration
     mkdir /mnt/vendor/persist/camera
