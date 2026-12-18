@@ -30,6 +30,7 @@ import java.util.Map;
 
 import com.xiaomi.spes.parts.gameoverlay.GameOverlaySettingsActivity;
 import com.xiaomi.spes.parts.gameoverlay.GameOverlayTileService;
+import com.xiaomi.spes.parts.refreshrate.RefreshRateTile;
 
 public final class TileHandlerActivity extends Activity {
     private static final String TAG = "TileHandlerActivity";
@@ -61,6 +62,12 @@ public final class TileHandlerActivity extends Activity {
 
         final String qsName = qsTile.getClassName();
         final Intent targetIntent = new Intent();
+
+        if (new ComponentName(this, RefreshRateTile.class).equals(qsTile)) {
+            startActivity(new Intent(Settings.ACTION_DISPLAY_SETTINGS));
+            finish();
+            return;
+        }
 
         // Check if the tile is mapped to an activity
         if (TILE_ACTIVITY_MAP.containsKey(qsName)) {

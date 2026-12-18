@@ -20,8 +20,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.UserHandle;
-import android.view.Display;
-
 import android.provider.Settings;
 import androidx.preference.PreferenceManager;
 
@@ -30,9 +28,10 @@ public final class RefreshUtils {
     private static final String REFRESH_CONTROL = "refresh_control";
     private static final String REFRESH_SERVICE = "refresh_service";
 
-    private static final String KEY_PEAK_REFRESH_RATE = "peak_refresh_rate";
-    private static final String KEY_MIN_REFRESH_RATE = "min_refresh_rate";
-    private Context mContext;
+    static final String KEY_PEAK_REFRESH_RATE = "peak_refresh_rate";
+    static final String KEY_MIN_REFRESH_RATE = "min_refresh_rate";
+    private static final String KEY_PREFERRED_REFRESH_RATE = "preferred_refresh_rate";
+    private final Context mContext;
 
     protected static final int STATE_DEFAULT = 0;
     protected static final int STATE_STANDARD = 1;
@@ -57,13 +56,14 @@ public final class RefreshUtils {
     }
 
     public static void initialize(Context context) {
-        defaultMaxRate = Settings.System.getFloat(context.getContentResolver(), KEY_PEAK_REFRESH_RATE, REFRESH_STATE_DEFAULT);
-        defaultMinRate = Settings.System.getFloat(context.getContentResolver(), KEY_MIN_REFRESH_RATE, REFRESH_STATE_DEFAULT);
-
-        if (isServiceEnabled(context))
-            startService(context);
-        else
-            setDefaultRefreshRate(context);
+        // Arrow Settings otherwise displays 0 Hz when no preference has been saved.
+        if (Settings.System.getString(context.getContentResolver(), KEY_PREFERRED_REFRESH_RATE) == null) {
+            float peak = Settings.System.getFloat(context.getContentResolver(),
+                    KEY_PEAK_REFRESH_RATE, REFRESH_STATE_DEFAULT);
+            Settings.System.putFloat(context.getContentResolver(), KEY_PREFERRED_REFRESH_RATE,
+                    peak > 0 ? peak : REFRESH_STATE_DEFAULT);
+        }
+        if (isServiceEnabled(context)) startService(context);
     }
 
     public static void startService(Context context) {
@@ -128,40 +128,46 @@ public final class RefreshUtils {
         return state;
     }
 
-    protected static void setDefaultRefreshRate(Context context) {
-        Settings.System.putFloat(context.getContentResolver(), KEY_PEAK_REFRESH_RATE, defaultMaxRate);
-        Settings.System.putFloat(context.getContentResolver(), KEY_MIN_REFRESH_RATE, defaultMinRate);
+    static synchronized void setDefaultRefreshRate(Context context) {
+        if (!isAppInList) return;
+        isAppInList = false;
+        writeRates(context, defaultMinRate, defaultMaxRate);
+    }
+
+    static synchronized void selectGlobalRates(Context context, float min, float max) {
+        // A manual choice supersedes the current temporary per-app override.
+        isAppInList = false;
+        writeRates(context, min, max);
+        Settings.System.putFloat(context.getContentResolver(), KEY_PREFERRED_REFRESH_RATE, max);
+    }
+
+    private static void writeRates(Context context, float min, float max) {
+        // Raise the ceiling first when moving to 90 Hz, lower the floor first for 60 Hz.
+        if (max >= REFRESH_STATE_HIGH) {
+            Settings.System.putFloat(context.getContentResolver(), KEY_PEAK_REFRESH_RATE, max);
+            Settings.System.putFloat(context.getContentResolver(), KEY_MIN_REFRESH_RATE, min);
+        } else {
+            Settings.System.putFloat(context.getContentResolver(), KEY_MIN_REFRESH_RATE, min);
+            Settings.System.putFloat(context.getContentResolver(), KEY_PEAK_REFRESH_RATE, max);
+        }
     }
 
     protected void setRefreshRate(String packageName) {
-        String value = getValue();
-        String modes[];
-
-        if (!isAppInList) {
-            defaultMaxRate = Settings.System.getFloat(mContext.getContentResolver(), KEY_PEAK_REFRESH_RATE, REFRESH_STATE_DEFAULT);
-            defaultMinRate = Settings.System.getFloat(mContext.getContentResolver(), KEY_MIN_REFRESH_RATE, REFRESH_STATE_DEFAULT);
+        int state = getStateForPackage(packageName);
+        synchronized (RefreshUtils.class) {
+            if (state == STATE_DEFAULT) {
+                setDefaultRefreshRate(mContext);
+                return;
+            }
+            if (!isAppInList) {
+                defaultMaxRate = Settings.System.getFloat(mContext.getContentResolver(),
+                        KEY_PEAK_REFRESH_RATE, REFRESH_STATE_DEFAULT);
+                defaultMinRate = Settings.System.getFloat(mContext.getContentResolver(),
+                        KEY_MIN_REFRESH_RATE, REFRESH_STATE_STANDARD);
+            }
+            float max = state == STATE_STANDARD ? REFRESH_STATE_STANDARD : REFRESH_STATE_HIGH;
+            isAppInList = true;
+            writeRates(mContext, Math.min(defaultMinRate, max), max);
         }
-
-        float minrate = defaultMinRate;
-        float maxrate = defaultMaxRate;
-
-        if (value != null) {
-            modes = value.split(":");
-            if (modes[0].contains(packageName + ",")) {
-                maxrate = REFRESH_STATE_STANDARD;
-                if (minrate > maxrate) {
-                    minrate = maxrate;
-                }
-                isAppInList = true;
-            } else if (modes[1].contains(packageName + ",")) {
-                maxrate = REFRESH_STATE_HIGH;
-                if (minrate > maxrate) {
-                    minrate = maxrate;
-                }
-                isAppInList = true;
-           }
-        }
-	Settings.System.putFloat(mContext.getContentResolver(), KEY_PEAK_REFRESH_RATE, maxrate);
-	Settings.System.putFloat(mContext.getContentResolver(), KEY_MIN_REFRESH_RATE, minrate);
     }
 }

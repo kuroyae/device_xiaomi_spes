@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="refresh_rate_tile">Tần số quét</string>
+    <string name="refresh_rate_auto">Tự động (60–90 Hz)</string>
+</resources>
