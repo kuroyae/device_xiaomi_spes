@@ -11,7 +11,7 @@ rm -rf hardware/google/pixel/kernel_headers/Android.bp
 
 # Kernel & Vendor Sources
 [ -d vendor/xiaomi/spes ] || git clone --depth=1 https://github.com/kuroyam1/vendor_xiaomi_spes.git -b 17 vendor/xiaomi/spes
-[ -d kernel/xiaomi/spes ] || git clone --depth=1 https://github.com/muralivijay/kernel_xiaomi_spes -b main-a16-sm8250-base kernel/xiaomi/spes
+[ -d kernel/xiaomi/spes ] || git clone --depth=1 https://github.com/muralivijay/kernel_xiaomi_spes -b main-a17-sm8250-base-bakasu kernel/xiaomi/spes
 
 # Hardware/Xiaomi
 rm -fr hardware/xiaomi
