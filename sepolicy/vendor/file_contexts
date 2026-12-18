@@ -48,6 +48,11 @@
 /sys/devices/platform/soc/4a84000.i2c/i2c-0/0-0066/power_supply/sc8551-standalone/charging_enabled                                              u:object_r:vendor_sysfs_battery_supply:s0
 /sys/devices/platform/soc/4a84000.i2c/i2c-0/0-0071/power_supply/bms(/.*)?                                                                       u:object_r:vendor_sysfs_battery_supply:s0
 
+# Keep restorecon on battery supplies from relabeling wakeup statistics.
+/sys/devices/platform/soc/4a84000\.i2c/i2c-0/0-0066/max77729-fuelgauge/power_supply/bms/wakeup[0-9]+(/.*)? u:object_r:sysfs_wakeup:s0
+/sys/devices/platform/soc/4a84000\.i2c/i2c-0/0-0071/power_supply/bms/wakeup[0-9]+(/.*)? u:object_r:sysfs_wakeup:s0
+/sys/devices/platform/soc/soc:maxim_ds28e16/power_supply/batt_verify/wakeup[0-9]+(/.*)? u:object_r:sysfs_wakeup:s0
+
 # IR
 /dev/ir_spi                                                             u:object_r:lirc_device:s0
 /dev/lirc[0-9]                                                          u:object_r:lirc_device:s0
