@@ -149,3 +149,7 @@ ro.ext.processor=Snapdragon 680
 ro.ext.battery=5000
 ro.ext.camera.front=13 MP
 ro.ext.camera.rear=50MP 8MP 2MP 2MP
+
+# Storage
+# Mount only an app's own Android/{data,obb} directories, so it cannot probe for other packages
+persist.sys.vold_app_data_isolation_enabled=true
