@@ -16,69 +16,101 @@
 
 #define LOG_TAG "audio_hw_primary"
 
-#include <aidl/android/hardware/power/IPower.h>
-#include <android/binder_manager.h>
-#include <android/log.h>
-#include <mutex>
+#include <cinttypes>
+
+#include <utils/Log.h>
+#include <utils/Mutex.h>
+
+#include <android/hardware/power/1.2/IPower.h>
 
 #include "audio_perf.h"
 
-using aidl::android::hardware::power::Boost;
-using aidl::android::hardware::power::IPower;
-using aidl::android::hardware::power::Mode;
+using android::hardware::power::V1_2::IPower;
+using android::hardware::power::V1_2::PowerHint;
+using android::hardware::power::V1_2::toString;
+using android::hardware::Return;
+using android::hardware::Void;
+using android::hardware::hidl_death_recipient;
+using android::hidl::base::V1_0::IBase;
 
-namespace {
-std::mutex powerMutex;
-std::shared_ptr<IPower> power;
-bool launchSupported = false;
-bool lowLatencySupported = false;
+// Do not use gPowerHAL, use getPowerHal to retrieve a copy instead
+static android::sp<IPower> gPowerHal_ = nullptr;
+// Protect gPowerHal_
+static std::mutex gPowerHalMutex;
 
-// Don't wait for an optional service on the audio path. Reconnect after a HAL restart.
-bool connectPowerLocked() {
-    if (power && AIBinder_isAlive(power->asBinder().get())) return true;
+// PowerHalDeathRecipient to invalid the client when service dies
+struct PowerHalDeathRecipient : virtual public hidl_death_recipient {
+    // hidl_death_recipient interface
+    virtual void serviceDied(uint64_t, const android::wp<IBase>&) override {
+        std::lock_guard<std::mutex> lock(gPowerHalMutex);
+        ALOGE("PowerHAL just died");
+        gPowerHal_ = nullptr;
+    }
+};
 
-    ndk::SpAIBinder binder(AServiceManager_checkService("android.hardware.power.IPower/default"));
-    if (!binder.get()) return false;
-    power = IPower::fromBinder(binder);
-    if (!power) return false;
+// Retrieve a copy of client
+static android::sp<IPower> getPowerHal() {
+    std::lock_guard<std::mutex> lock(gPowerHalMutex);
+    static android::sp<PowerHalDeathRecipient> gPowerHalDeathRecipient = nullptr;
+    static bool gPowerHalExists = true;
 
-    launchSupported = false;
-    lowLatencySupported = false;
-    if (!power->isBoostSupported(Boost::AUDIO_LAUNCH, &launchSupported).isOk() ||
-        !power->isModeSupported(Mode::AUDIO_STREAMING_LOW_LATENCY, &lowLatencySupported).isOk()) {
-        __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "Failed to query audio power hints");
-        power.reset();
+    if (gPowerHalExists && gPowerHal_ == nullptr) {
+        gPowerHal_ = IPower::getService();
+
+        if (gPowerHal_ == nullptr) {
+            ALOGE("Unable to get Power service");
+            gPowerHalExists = false;
+        } else {
+            if (gPowerHalDeathRecipient == nullptr) {
+                gPowerHalDeathRecipient = new PowerHalDeathRecipient();
+            }
+            Return<bool> linked = gPowerHal_->linkToDeath(
+                gPowerHalDeathRecipient, 0 /* cookie */);
+            if (!linked.isOk()) {
+                ALOGE("Transaction error in linking to PowerHAL death: %s",
+                      linked.description().c_str());
+                gPowerHal_ = nullptr;
+            } else if (!linked) {
+                ALOGW("Unable to link to PowerHal death notifications");
+                gPowerHal_ = nullptr;
+            } else {
+                ALOGD("Connect to PowerHAL and link to death "
+                      "notification successfully");
+            }
+        }
+    }
+    return gPowerHal_;
+}
+
+static bool powerHint(PowerHint hint, int32_t data) {
+    android::sp<IPower> powerHal = getPowerHal();
+    if (powerHal == nullptr) {
         return false;
     }
-    return true;
-}
 
-bool setLowLatency(bool enabled) {
-    std::lock_guard<std::mutex> lock(powerMutex);
-    return connectPowerLocked() && lowLatencySupported &&
-           power->setMode(Mode::AUDIO_STREAMING_LOW_LATENCY, enabled).isOk();
-}
+    auto ret = powerHal->powerHintAsync_1_2(hint, data);
 
-bool setLaunchBoost(int durationMs) {
-    std::lock_guard<std::mutex> lock(powerMutex);
-    return connectPowerLocked() && launchSupported &&
-           power->setBoost(Boost::AUDIO_LAUNCH, durationMs).isOk();
+    if (!ret.isOk()) {
+        ALOGE("powerHint failed, hint: %s, data: %" PRId32 ",  error: %s",
+              toString(hint).c_str(),
+              data,
+              ret.description().c_str());
+    }
+    return ret.isOk();
 }
-}  // namespace
 
 int audio_streaming_hint_start() {
-    // Zero selects the HAL's default duration for stream setup.
-    return setLaunchBoost(0);
+    return powerHint(PowerHint::AUDIO_STREAMING, 1);
 }
 
 int audio_streaming_hint_end() {
-    return setLaunchBoost(-1);
+    return powerHint(PowerHint::AUDIO_STREAMING, 0);
 }
 
 int audio_low_latency_hint_start() {
-    return setLowLatency(true);
+    return powerHint(PowerHint::AUDIO_LOW_LATENCY, 1);
 }
 
 int audio_low_latency_hint_end() {
-    return setLowLatency(false);
+    return powerHint(PowerHint::AUDIO_LOW_LATENCY, 0);
 }
