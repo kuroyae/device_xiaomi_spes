@@ -1,42 +1,26 @@
-# ROM source patches
+# Setup for Evolution X 14 (udc). Safe to run more than once.
 
-color="\033[0;32m"
-end="\033[0m"
+# This kernel header module conflicts with the device tree HALs.
+rm -f hardware/google/pixel/kernel_headers/Android.bp
 
-echo -e "${color}Applying patches${end}"
-sleep 1
+[ -d kernel/xiaomi/spes ] || git clone --depth=1 --recurse-submodules --shallow-submodules https://github.com/kuroyae/kernel_xiaomi_spes.git -b main kernel/xiaomi/spes
+[ -d vendor/xiaomi/spes ] || git clone --depth=1 https://github.com/kuroyae/vendor_xiaomi_spes.git -b 13.0 vendor/xiaomi/spes
+[ -d hardware/xiaomi ] || git clone --depth=1 https://github.com/LineageOS/android_hardware_xiaomi.git -b lineage-21 hardware/xiaomi
 
-# Remove pixel headers to avoid conflicts
-rm -rf hardware/google/pixel/kernel_headers/Android.bp
+# vendor/lineage generates qti_kernel_headers, including the audio headers.
+rm -f kernel/xiaomi/spes/Android.bp kernel/xiaomi/spes/techpack/audio/Android.bp
 
-# Remove hardware/arrow/compat to avoid conflicts
-rm -rf hardware/arrow/compat/Android.bp
+# A space in the version breaks the OTA package file name.
+sed -i 's/^EVO_VERSION := 9.18 EOL$/EVO_VERSION := 9.18-EOL/' vendor/lineage/config/version.mk
 
-# Drop Arrow stock apps: PRODUCT_PACKAGES_REMOVE in arrow_spes.mk does not
-# strip these (they survived into the built ROM), because vendor/arrow adds
-# them in config/packages.mk. Remove the names there and delete the sources
-# so they are neither built nor installed.
-if [ -f vendor/arrow/config/packages.mk ]; then
-    sed -i -E '/^[[:space:]]*(ExactCalculator|GameSpace|OmniJaws|ParallelSpace|Seedvault|SimpleCalendar|SimpleGallery)([[:space:]]|\\|$)/d' vendor/arrow/config/packages.mk
+# The IWLAN app waits for a HAL that this vendor image does not register, which
+# leaves telephony without service on Android 14.
+sed -i '/^    IWlanService \\$/d' vendor/xiaomi/spes/spes-vendor.mk
+
+# libhidlbase dropped gBnConstructorMap in Android 14; the Goodix blob needs it.
+goodix=vendor/xiaomi/spes/proprietary/vendor/lib64/libvendor.goodix.hardware.biometrics.fingerprint@2.1.so
+if [ -f "$goodix" ] && ! grep -q libhidlbase_shim.so "$goodix"; then
+    prebuilts/extract-tools/linux-x86/bin/patchelf-0_17_2 --add-needed libhidlbase_shim.so --output "$goodix.new" "$goodix" &&
+        chmod --reference="$goodix" "$goodix.new" && mv "$goodix.new" "$goodix"
 fi
-rm -rf packages/apps/ExactCalculator packages/apps/GameSpace packages/apps/ParallelSpace packages/apps/Seedvault packages/apps/SimpleCalendar packages/apps/SimpleGallery packages/services/OmniJaws
-
-# Clone kernel/vendortree/xiaomi-hardware (idempotent: co san thi khong clone lai,
-# de chay lai build.sh khong loi "already exists and is not an empty directory")
-echo -e "${color}Setup kernel,vendor,xiaomi-hardware tree ${end}"
-[ -d kernel/xiaomi/spes ] || git clone --depth=1 --recurse-submodules --no-shallow-submodules https://github.com/kuroyam1/kernel_xiaomi_spes.git -b main kernel/xiaomi/spes
-[ -d vendor/xiaomi/spes ] || git clone --depth=1 https://github.com/kuroyam1/vendor_xiaomi_spes.git -b 13.0 vendor/xiaomi/spes
-[ -d hardware/xiaomi ] || git clone --depth=1 https://github.com/ArrowOS-Devices/android_hardware_xiaomi.git -b arrow-13.1 hardware/xiaomi
-[ -d vendor/gapps ] || git clone --depth=1 https://gitlab.com/arrowos-project/android_vendor_gapps.git -b arrow-13.1 vendor/gapps
-
-# The unused Dolby tree references libbase_shim, absent on this branch.
-if [ -d vendor/lunaris/dolby ]; then
-    touch vendor/lunaris/dolby/.find-ignore
-fi
-
-# Apply the GApps changes once, including after a fresh repo sync.
-spes_patch="$PWD/device/xiaomi/spes/patches/arrow-gapps.patch"
-if ! git -C vendor/gapps apply --reverse --check "$spes_patch" 2>/dev/null; then
-    git -C vendor/gapps apply "$spes_patch" || return 1
-fi
-unset spes_patch
+unset goodix

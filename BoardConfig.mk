@@ -65,7 +65,6 @@ BOARD_AVB_MAKE_VBMETA_IMAGE_ARGS += --flags 3
 
 # ART
 WITH_DEXPREOPT := true
-DEX_PREOPT_DEFAULT := generate-vdex-and-image
 WITH_DEXPREOPT_DEBUG_INFO := false
 
 # Bluetooth
@@ -81,7 +80,6 @@ TARGET_NO_BOOTLOADER := true
 # Build Hacks
 BUILD_BROKEN_DUP_RULES := true
 BUILD_BROKEN_ENFORCE_SYSPROP_OWNER := true
-BUILD_BROKEN_VINTF_PRODUCT_COPY_FILES := true
 BUILD_BROKEN_USES_BUILD_COPY_HEADERS := true
 BUILD_BROKEN_MISSING_REQUIRED_MODULES := true
 BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true
@@ -107,11 +105,6 @@ BOARD_INCLUDE_DTB_IN_BOOTIMG := true
 # FM
 BOARD_HAVE_QCOM_FM := true
 
-# Global LTO
-TARGET_GLOBAL_LTO := thin
-TARGET_GLOBAL_OPTIMIZATION := O3
-TARGET_GLOBAL_THINLTO := true
-
 # Metadata
 BOARD_USES_METADATA_PARTITION := true
 
@@ -132,6 +125,9 @@ DEVICE_MATRIX_FILE += $(DEVICE_PATH)/configs/hidl/compatibility_matrix.xml
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/configs/hidl/manifest.xml
 ODM_MANIFEST_SKUS += k7tn
 ODM_MANIFEST_K7TN_FILES := $(DEVICE_PATH)/configs/hidl/manifest_k7tn.xml
+
+# IMS
+BOARD_USES_LEGACY_IMS_SEPOLICY := true
 
 # Init
 TARGET_INIT_VENDOR_LIB := //$(DEVICE_PATH):init_xiaomi_spes
@@ -167,24 +163,16 @@ BOARD_KERNEL_CMDLINE += \
 TARGET_KERNEL_ARCH := arm64
 TARGET_KERNEL_CONFIG := vendor/spes-perf_defconfig
 TARGET_KERNEL_SOURCE := kernel/xiaomi/spes
+TARGET_KERNEL_HEADERS := kernel/xiaomi/spes
 TARGET_KERNEL_CLANG_COMPILE := true
-KERNEL_SUPPORTS_LLVM_TOOLS := true
+TARGET_KERNEL_CLANG_VERSION := r450784e
 TARGET_LINUX_KERNEL_VERSION := 4.19
-TARGET_KERNEL_ADDITIONAL_FLAGS := \
-    LLVM=1 \
-    LLVM_IAS=1
-
-KERNEL_LD := LD=ld.lld
 
 # LMKD
 TARGET_LMKD_STATS_LOG := true
 
 # Media
 TARGET_DISABLED_UBWC := true
-
-# ArrowOS
-TARGET_FACE_UNLOCK_SUPPORTED := true
-TARGET_USE_DOLBY := false
 
 # Partitions
 BOARD_BOOTIMAGE_PARTITION_SIZE := 134217728
@@ -265,12 +253,10 @@ BOARD_VNDK_VERSION := current
 NEED_AIDL_NDK_PLATFORM_BACKEND := true
 
 # Sepolicy
-include device/qcom/sepolicy_vndr-legacy-um/SEPolicy.mk
+include device/lineage/sepolicy/libperfmgr/sepolicy.mk
+include device/qcom/sepolicy_vndr/legacy-um/SEPolicy.mk
 
 SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/private
-ifdef CR_VERSION
-SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/private-cr
-endif
 SYSTEM_EXT_PUBLIC_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/public
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/vendor
 BUILD_BROKEN_VENDOR_PROPERTY_NAMESPACE := true
