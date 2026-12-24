@@ -24,8 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 public class AutoHBMService extends Service {
-    private static final String HBM = " /sys/devices/platform/soc/soc:qcom,dsi-display-primary/hbm";
-    private static final String BACKLIGHT = "/sys/class/backlight/panel0-backlight/brightness";
+    private static final String HBM = "/sys/devices/platform/soc/soc:qcom,dsi-display-primary/hbm";
 
     private static boolean mAutoHBMActive = false;
     private ExecutorService mExecutorService;
@@ -53,13 +52,7 @@ public class AutoHBMService extends Service {
     }
 
     private void enableHBM(boolean enable) {
-        if (enable) {
-            FileUtils.writeLine(HBM, "1");
-            FileUtils.writeLine(BACKLIGHT, "2047");
-            Settings.System.putInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 255);
-        } else {
-            FileUtils.writeLine(HBM, "0");
-        }
+        HBMUtils.setEnabled(this, enable);
     }
 
     private boolean isCurrentlyEnabled() {

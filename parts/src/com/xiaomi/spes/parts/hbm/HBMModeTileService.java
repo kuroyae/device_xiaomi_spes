@@ -34,15 +34,16 @@ import com.xiaomi.spes.parts.display.*;
 
 public class HBMModeTileService extends TileService {
 
-    private static final String HBM = "/sys/devices/platform/soc/soc:qcom,dsi-display-primary/hbm";
     private static final String HBM_KEY = "hbm";
-    private static final String BACKLIGHT = "/sys/class/backlight/panel0-backlight/brightness";
 
     private BroadcastReceiver screenStateReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (intent.getAction().equals(Intent.ACTION_SCREEN_OFF)) {
                 SharedPreferences sharedPrefs = PreferenceManager.getDefaultSharedPreferences(context);
+                if (sharedPrefs.getBoolean(HBM_KEY, false)) {
+                    HBMUtils.setEnabled(context, false);
+                }
                 sharedPrefs.edit().putBoolean(HBM_KEY, false).commit();
                 updateUI(false);
             }
@@ -89,11 +90,7 @@ public class HBMModeTileService extends TileService {
             return;
         }
         final boolean enabled = !(sharedPrefs.getBoolean(HBM_KEY, false));
-        FileUtils.writeLine(HBM, enabled ? "1" : "0");
-        if (enabled) {
-            FileUtils.writeLine(BACKLIGHT, "2047");
-            Settings.System.putInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 255);
-        }
+        HBMUtils.setEnabled(this, enabled);
         sharedPrefs.edit().putBoolean(HBM_KEY, enabled).commit();
         updateUI(enabled);
     }
