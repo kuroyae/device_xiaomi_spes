@@ -8,6 +8,9 @@ LOCAL_PATH := $(call my-dir)
 
 ifeq ($(TARGET_DEVICE),spes)
 
+# Use the device name for buildinfo without changing the lunch product.
+$(call intermediates-dir-for,PACKAGING,system_build_prop)/buildinfo.prop: TARGET_BUILD_FLAVOR := $(TARGET_DEVICE)-$(TARGET_BUILD_VARIANT)
+
 include $(call all-makefiles-under,$(LOCAL_PATH))
 
 include $(CLEAR_VARS)
