@@ -1,0 +1,603 @@
+diff --git a/core/java/android/app/ApplicationPackageManager.java b/core/java/android/app/ApplicationPackageManager.java
+index 6f944522a..cc629b90c 100644
+--- a/core/java/android/app/ApplicationPackageManager.java
++++ b/core/java/android/app/ApplicationPackageManager.java
+@@ -903,13 +903,13 @@ public class ApplicationPackageManager extends PackageManager {
+                 || packageName.equals("com.google.android.dialer")
+                 || packageName.equals("com.google.android.apps.nexuslauncher")
+                 || (packageName.equals("com.google.android.apps.photos")
+-                && !SystemProperties.getBoolean("persist.sys.gphooks.enable", false)))) {
++                && !com.android.internal.util.evolution.SpoofProps.getBoolean("persist.sys.gphooks.enable", false)))) {
+             if (Arrays.asList(featuresPixel).contains(name)) return true;
+             if (Arrays.asList(featuresPixelOthers).contains(name)) return true;
+             if (Arrays.asList(featuresTensor).contains(name)) return true;
+             if (Arrays.asList(featuresNexus).contains(name)) return true;
+         }
+-        boolean isGPhotosSpoofEnabled = SystemProperties.getBoolean("persist.sys.gphooks.enable", false);
++        boolean isGPhotosSpoofEnabled = com.android.internal.util.evolution.SpoofProps.getBoolean("persist.sys.gphooks.enable", false);
+         if (packageName != null
+                 && packageName.equals("com.google.android.apps.photos") && isGPhotosSpoofEnabled) {
+             if (Arrays.asList(featuresPixel).contains(name)) return false;
+diff --git a/core/java/android/provider/Settings.java b/core/java/android/provider/Settings.java
+index 7750061ce..7c35b5752 100644
+--- a/core/java/android/provider/Settings.java
++++ b/core/java/android/provider/Settings.java
+@@ -13278,6 +13278,13 @@ public final class Settings {
+         @Readable
+         public static final String HIDE_DEVELOPER_STATUS = "hide_developer_status";
+ 
++        /**
++         * Packages hidden from other apps, separated by commas. Must stay without
++         * {@code @Readable}, otherwise apps could read the list itself.
++         * @hide
++         */
++        public static final String HIDE_APPLIST = "hide_applist";
++
+         /**
+          * User selectable keybox data.
+          * @hide
+diff --git a/core/java/com/android/internal/os/Zygote.java b/core/java/com/android/internal/os/Zygote.java
+index cab84bb01..e48a20401 100644
+--- a/core/java/com/android/internal/os/Zygote.java
++++ b/core/java/com/android/internal/os/Zygote.java
+@@ -368,6 +368,7 @@ public final class Zygote {
+             boolean isTopApp, String[] pkgDataInfoList, String[] allowlistedDataInfoList,
+             boolean bindMountAppDataDirs, boolean bindMountAppStorageDirs,
+             boolean bindMountSyspropOverrides) {
++        com.android.internal.util.evolution.SpoofProps.snapshot();
+         ZygoteHooks.preFork();
+ 
+         int pid = nativeForkAndSpecialize(
+diff --git a/core/java/com/android/internal/util/evolution/AttestationHooks.java b/core/java/com/android/internal/util/evolution/AttestationHooks.java
+index 3d4213cab..3708b65f9 100644
+--- a/core/java/com/android/internal/util/evolution/AttestationHooks.java
++++ b/core/java/com/android/internal/util/evolution/AttestationHooks.java
+@@ -91,7 +91,7 @@ public final class AttestationHooks {
+         boolean isPixelDevice = SystemProperties.get("ro.soc.manufacturer").equalsIgnoreCase("Google");
+         boolean isMainlineDevice = isPixelDevice && model.matches("Pixel (8|9|10)[a-zA-Z ]*");
+         boolean isTensorDevice = isPixelDevice && model.matches("Pixel (6|7|8|9|10)[a-zA-Z ]*");
+-        boolean isGPhotosSpoofEnabled = SystemProperties.getBoolean(SPOOF_PIXEL_GPHOTOS, false);
++        boolean isGPhotosSpoofEnabled = SpoofProps.getBoolean(SPOOF_PIXEL_GPHOTOS, false);
+ 
+         if (packageName.equals(PACKAGE_GPHOTOS)) {
+             if (isGPhotosSpoofEnabled) {
+@@ -106,13 +106,13 @@ public final class AttestationHooks {
+         }
+ 
+         if (packageName.equals(PACKAGE_VENDING)) {
+-            if (SystemProperties.getBoolean("persist.sys.vending.enable", false)) {
++            if (SpoofProps.getBoolean("persist.sys.vending.enable", false)) {
+                 sMainlineProps.forEach(AttestationHooks::setPropValue);
+             }
+         }
+ 
+         if (packageName.equals(PACKAGE_SNAPCHAT)) {
+-            if (SystemProperties.getBoolean("persist.sys.snap.enable", false)) {
++            if (SpoofProps.getBoolean("persist.sys.snap.enable", false)) {
+                 sPixelXLProps.forEach(AttestationHooks::setPropValue);
+             }
+         }
+diff --git a/core/java/com/android/internal/util/evolution/GamesPropsUtils.java b/core/java/com/android/internal/util/evolution/GamesPropsUtils.java
+index e840905e3..db1960ffe 100644
+--- a/core/java/com/android/internal/util/evolution/GamesPropsUtils.java
++++ b/core/java/com/android/internal/util/evolution/GamesPropsUtils.java
+@@ -117,7 +117,7 @@ public final class GamesPropsUtils {
+             return;
+         }
+         Map<String, Object> propsToChange = null;
+-        if (!SystemProperties.getBoolean("persist.sys.gamehooks.enable", false)) {
++        if (!SpoofProps.getBoolean("persist.sys.gamehooks.enable", false)) {
+             return;
+         } else {
+             if (Arrays.asList(packagesToChangeBS4).contains(packageName)) {
+diff --git a/core/java/com/android/internal/util/evolution/PixelPropsUtils.java b/core/java/com/android/internal/util/evolution/PixelPropsUtils.java
+index e14fa4d05..a602bbe95 100644
+--- a/core/java/com/android/internal/util/evolution/PixelPropsUtils.java
++++ b/core/java/com/android/internal/util/evolution/PixelPropsUtils.java
+@@ -238,7 +238,7 @@ public final class PixelPropsUtils {
+     }
+ 
+     public static void spoofBuildGms() {
+-        if (!SystemProperties.getBoolean(SPOOF_PIXEL_GMS, true))
++        if (!SpoofProps.getBoolean(SPOOF_PIXEL_GMS, true))
+             return;
+         for (String key : GMS_SPOOF_KEYS) {
+             setPropValue(key, SystemProperties.get(PROP_HOOKS + key));
+@@ -258,7 +258,7 @@ public final class PixelPropsUtils {
+         boolean isPixelDevice = SystemProperties.get("ro.soc.manufacturer").equalsIgnoreCase("Google");
+         boolean isMainlineDevice = isPixelDevice && model.matches("Pixel (8|9|10)[a-zA-Z ]*");
+         boolean isTensorDevice = isPixelDevice && model.matches("Pixel (6|7|8|9|10)[a-zA-Z ]*");
+-        boolean isPixelGmsEnabled = SystemProperties.getBoolean(SPOOF_PIXEL_GMS, true);
++        boolean isPixelGmsEnabled = SpoofProps.getBoolean(SPOOF_PIXEL_GMS, true);
+         propsToChangeGeneric.forEach((k, v) -> setPropValue(k, v));
+         if (packageName == null || processName == null || packageName.isEmpty()) {
+             return;
+@@ -279,7 +279,7 @@ public final class PixelPropsUtils {
+                 }
+             }
+         } else if (Arrays.asList(packagesToChangeRecentPixel).contains(packageName)) {
+-            if (isMainlineDevice || !SystemProperties.getBoolean(SPOOF_PIXEL_PROPS, true)) {
++            if (isMainlineDevice || !SpoofProps.getBoolean(SPOOF_PIXEL_PROPS, true)) {
+                 return;
+             } else if (packageName.equals(PACKAGE_GMS) && !sIsGms) {
+                 setPropValue("TIME", System.currentTimeMillis());
+@@ -293,7 +293,7 @@ public final class PixelPropsUtils {
+                         propsToChange.putAll(propsToChangePixel5a);
+                     }
+                 }
+-            } else if (SystemProperties.getBoolean(SPOOF_PIXEL_PROPS, true)) {
++            } else if (SpoofProps.getBoolean(SPOOF_PIXEL_PROPS, true)) {
+                 if (sIsTablet) {
+                     propsToChange.putAll(propsToChangePixelTablet);
+                 } else {
+@@ -581,7 +581,7 @@ public final class PixelPropsUtils {
+             return;
+         }
+ 
+-        boolean isPixelGmsEnabled = SystemProperties.getBoolean(SPOOF_PIXEL_GMS, true);
++        boolean isPixelGmsEnabled = SpoofProps.getBoolean(SPOOF_PIXEL_GMS, true);
+         if (!isPixelGmsEnabled) {
+             return;
+         }
+diff --git a/core/java/com/android/internal/util/evolution/SpoofProps.java b/core/java/com/android/internal/util/evolution/SpoofProps.java
+new file mode 100644
+index 000000000..d3f34c684
+--- /dev/null
++++ b/core/java/com/android/internal/util/evolution/SpoofProps.java
+@@ -0,0 +1,55 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.internal.util.evolution;
++
++import android.os.SystemProperties;
++
++import java.util.HashMap;
++import java.util.Map;
++
++/**
++ * Spoofing switches that are read inside app processes. SELinux keeps apps from reading these
++ * properties because their names identify the ROM, so zygote reads them before each fork.
++ *
++ * @hide
++ */
++public final class SpoofProps {
++    private static final String[] KEYS = {
++            "persist.sys.pixelprops.gms",
++            "persist.sys.pphooks.enable",
++            "persist.sys.gphooks.enable",
++            "persist.sys.gamehooks.enable",
++            "persist.sys.snap.enable",
++            "persist.sys.vending.enable",
++    };
++
++    private static volatile Map<String, String> sValues;
++
++    private SpoofProps() {}
++
++    /** Called by zygote right before it forks an app. */
++    public static void snapshot() {
++        final Map<String, String> values = new HashMap<>();
++        for (String key : KEYS) {
++            values.put(key, SystemProperties.get(key));
++        }
++        sValues = values;
++    }
++
++    public static boolean getBoolean(String key, boolean def) {
++        final Map<String, String> values = sValues;
++        final String value = values == null ? null : values.get(key);
++        // Processes not forked through snapshot(), such as system_server, read it directly.
++        if (value == null) return SystemProperties.getBoolean(key, def);
++        switch (value) {
++            case "1": case "y": case "yes": case "on": case "true":
++                return true;
++            case "0": case "n": case "no": case "off": case "false":
++                return false;
++            default:
++                return def;
++        }
++    }
++}
+diff --git a/packages/SettingsProvider/test/src/android/provider/SettingsBackupTest.java b/packages/SettingsProvider/test/src/android/provider/SettingsBackupTest.java
+index 28cdc6db1..aa4873483 100644
+--- a/packages/SettingsProvider/test/src/android/provider/SettingsBackupTest.java
++++ b/packages/SettingsProvider/test/src/android/provider/SettingsBackupTest.java
+@@ -705,6 +705,7 @@ public class SettingsBackupTest {
+                  Settings.Secure.ENABLED_PRINT_SERVICES,
+                  Settings.Secure.GLOBAL_ACTIONS_PANEL_AVAILABLE,
+                  Settings.Secure.GLOBAL_ACTIONS_PANEL_DEBUG_ENABLED,
++                 Settings.Secure.HIDE_APPLIST,
+                  Settings.Secure.IMMERSIVE_MODE_CONFIRMATIONS,
+                  Settings.Secure.INCALL_BACK_BUTTON_BEHAVIOR,
+                  Settings.Secure.INPUT_METHOD_SELECTOR_VISIBILITY,
+diff --git a/services/core/java/com/android/server/pm/AppsFilterBase.java b/services/core/java/com/android/server/pm/AppsFilterBase.java
+index 98b7c9610..5a0a27336 100644
+--- a/services/core/java/com/android/server/pm/AppsFilterBase.java
++++ b/services/core/java/com/android/server/pm/AppsFilterBase.java
+@@ -337,6 +337,16 @@ public abstract class AppsFilterBase implements AppsFilterSnapshot {
+         }
+         try {
+             int callingAppId = UserHandle.getAppId(callingUid);
++            // Runs before the system target exemption and the cache. Access that was granted
++            // explicitly, for example through a URI grant, stays.
++            if (EvoAppVisibility.shouldFilter(userId, callingUid, callingSetting,
++                    targetPkgSetting)) {
++                final int grantedUid = UserHandle.getUid(userId, targetPkgSetting.getAppId());
++                if (!isImplicitlyQueryable(callingUid, grantedUid)
++                        && !isRetainedImplicitlyQueryable(callingUid, grantedUid)) {
++                    return true;
++                }
++            }
+             if (callingAppId < Process.FIRST_APPLICATION_UID
+                     || targetPkgSetting.getAppId() < Process.FIRST_APPLICATION_UID
+                     || callingAppId == targetPkgSetting.getAppId()) {
+diff --git a/services/core/java/com/android/server/pm/ComputerEngine.java b/services/core/java/com/android/server/pm/ComputerEngine.java
+index eb9a9a063..7c63b9beb 100644
+--- a/services/core/java/com/android/server/pm/ComputerEngine.java
++++ b/services/core/java/com/android/server/pm/ComputerEngine.java
+@@ -587,7 +587,13 @@ public class ComputerEngine implements Computer {
+                                 && shouldFilterApplication(
+                                 getPackageStateInternal(ai.applicationInfo.packageName,
+                                         Process.SYSTEM_UID), filterCallingUid, userId);
+-                if (!blockInstantResolution && !blockNormalResolution) {
++                final boolean blockHiddenResolution = !isCallerInstantApp
++                        && !(resolveForStart
++                                && EvoAppVisibility.canStartExplicitly(intent, ai.packageName))
++                        && EvoAppVisibility.shouldHideFromUid(
++                                this, filterCallingUid, ai.packageName);
++                if (!blockInstantResolution && !blockNormalResolution
++                        && !blockHiddenResolution) {
+                     final ResolveInfo ri = new ResolveInfo();
+                     ri.activityInfo = ai;
+                     ri.userHandle = UserHandle.of(userId);
+@@ -794,7 +800,11 @@ public class ComputerEngine implements Computer {
+             final PackageStateInternal setting =
+                     getPackageStateInternal(pkgName, Process.SYSTEM_UID);
+ 
+-            if (setting != null && setting.getAndroidPackage() != null && (resolveForStart
++            if (setting != null && setting.getAndroidPackage() != null
++                    && ((resolveForStart
++                            && (EvoAppVisibility.canStartExplicitly(intent, pkgName)
++                                    || !EvoAppVisibility.shouldHideFromUid(
++                                            this, filterCallingUid, pkgName)))
+                     || !shouldFilterApplication(setting, filterCallingUid, userId))) {
+                 result.addAll(filterIfNotSystemUser(mComponentResolver.queryActivities(this,
+                         intent, resolvedType, flags, setting.getAndroidPackage().getActivities(),
+@@ -1264,6 +1274,7 @@ public class ComputerEngine implements Computer {
+                 PackageStateInternal resolvedSetting =
+                         getPackageStateInternal(info.activityInfo.packageName, 0);
+                 if (resolveForStart
++                        || EvoAppVisibility.isMediaHandler(intent, info.activityInfo.packageName)
+                         || !mAppsFilter.shouldFilterApplication(this,
+                         filterCallingUid, callingSetting, resolvedSetting, userId)) {
+                     continue;
+@@ -5709,8 +5720,10 @@ public class ComputerEngine implements Computer {
+     @Override
+     public String[] getSharedUserPackagesForPackage(@NonNull String packageName,
+             @UserIdInt int userId) {
++        final int callingUid = Binder.getCallingUid();
+         final PackageStateInternal packageSetting = mSettings.getPackage(packageName);
+-        if (packageSetting == null || mSettings.getSharedUserFromPackageName(packageName) == null) {
++        if (packageSetting == null || mSettings.getSharedUserFromPackageName(packageName) == null
++                || shouldFilterApplication(packageSetting, callingUid, userId)) {
+             return EmptyArray.STRING;
+         }
+ 
+@@ -5721,7 +5734,8 @@ public class ComputerEngine implements Computer {
+         int i = 0;
+         for (int index = 0; index < numPackages; index++) {
+             final PackageStateInternal ps = packages.valueAt(index);
+-            if (ps.getUserStateOrDefault(userId).isInstalled()) {
++            if (ps.getUserStateOrDefault(userId).isInstalled()
++                    && !shouldFilterApplication(ps, callingUid, userId)) {
+                 res[i++] = ps.getPackageName();
+             }
+         }
+diff --git a/services/core/java/com/android/server/pm/EvoAppVisibility.java b/services/core/java/com/android/server/pm/EvoAppVisibility.java
+new file mode 100644
+index 000000000..f8a166296
+--- /dev/null
++++ b/services/core/java/com/android/server/pm/EvoAppVisibility.java
+@@ -0,0 +1,264 @@
++// SPDX-License-Identifier: Apache-2.0
++package com.android.server.pm;
++
++import android.annotation.NonNull;
++import android.annotation.Nullable;
++import android.app.ApplicationPackageManager;
++import android.app.role.RoleManager;
++import android.content.Context;
++import android.content.Intent;
++import android.database.ContentObserver;
++import android.net.Uri;
++import android.os.Handler;
++import android.os.Process;
++import android.os.UserHandle;
++import android.provider.MediaStore;
++import android.provider.Settings;
++
++import com.android.server.pm.pkg.PackageStateInternal;
++import com.android.server.pm.pkg.SharedUserApi;
++
++import java.util.Arrays;
++import java.util.HashMap;
++import java.util.HashSet;
++import java.util.Map;
++import java.util.Set;
++
++/**
++ * Keeps ordinary apps from discovering the packages that identify this ROM, root managers, and
++ * the packages the user picked in the hide applist screen.
++ *
++ * <p>Callers may hold package manager locks, so lookups only read the published snapshots. Never
++ * call SettingsProvider or RoleManager from them.
++ */
++final class EvoAppVisibility {
++    private static final String KEY = Settings.Secure.HIDE_APPLIST;
++
++    // Static because AppsFilterBase has no reference to PackageManagerService.
++    private static volatile Map<Integer, Set<String>> sPrivate = new HashMap<>();
++    private static volatile Map<Integer, String> sHomes = new HashMap<>();
++
++    private static final Set<String> HIDDEN_PACKAGES = Set.of(
++            // Root managers, hooking frameworks and root-cloaking apps
++            "com.topjohnwu.magisk",
++            "io.github.vvb2060.magisk",
++            "eu.chainfire.supersu",
++            "com.koushikdutta.superuser",
++            "com.noshufou.android.su",
++            "com.noshufou.android.su.elite",
++            "com.thirdparty.superuser",
++            "com.yellowes.su",
++            "com.kingroot.kinguser",
++            "com.kingo.root",
++            "com.smedialink.oneclickroot",
++            "com.zhiqupk.root.global",
++            "com.alephzain.framaroot",
++            "com.devadvance.rootcloak",
++            "com.devadvance.rootcloakplus",
++            "de.robv.android.xposed.installer",
++            "com.saurik.substrate",
++            "com.amphoras.hidemyroot",
++            "com.amphoras.hidemyrootadfree",
++            "com.formyhm.hiderootPremium",
++            "com.formyhm.hideroot",
++            "com.koushikdutta.rommanager",
++            "com.koushikdutta.rommanager.license",
++            "com.dimonvideo.luckypatcher",
++            "com.chelpus.lackypatch",
++            "com.chelpus.luckypatcher",
++            "com.solohsu.android.edxp.manager",
++            "org.meowcat.edxposed.manager",
++            "org.lsposed.manager",
++            "cc.madkite.freedom",
++            "com.ramdroid.appquarantine",
++            "com.ramdroid.appquarantinepro",
++            "com.zachspong.temprootremovejb",
++            // Overlays named after the ROM
++            "com.android.system.navbar.evolution",
++            "com.android.theme.font.evolve",
++            "com.android.theme.font.evosans");
++
++    private static final String[] ROM_PREFIXES = {
++            "org.evolution.",
++            "org.lineageos.",
++            "lineageos.platform",
++            "co.aospa.",
++            "org.protonaosp.",
++            "org.omnirom.",
++            "com.android.axion.",
++            "com.axion.",
++            "com.libremobileos.",
++            "com.crdroid.",
++            "io.chaldeaprjkt.",
++            "org.calyxos.",
++            "org.lunaris.",
++            "com.statix.",
++            "com.custom.overlay.",
++            "com.custom.systemui.",
++            "com.tenx.systemui.",
++            "com.halcyon.overlay.",
++    };
++
++    /**
++     * KernelSU, APatch and the managers forked from them. Test builds append a suffix such as
++     * ".pr" or ".dev" to these names.
++     */
++    private static final String[] ROOT_MANAGERS = {
++            "me.weishu.kernelsu",
++            "com.resukisu.resukisu", // BakaSU, formerly ReSukiSU
++            "com.sukisu.nova",
++            "com.sukisu.ultra",
++            "com.rifsxd.ksunext",
++            "com.twj.wksu",
++            "me.yuki.fina",
++            "me.bmax.apatch",
++            "me.yuki.folk",
++    };
++
++    /** The default camera and gallery. Apps need to reach them through media intents. */
++    private static final Set<String> MEDIA_HANDLERS = Set.of(
++            "org.lineageos.aperture",
++            "org.lineageos.glimpse");
++
++    private static final Set<String> MEDIA_ACTIONS = Set.of(
++            MediaStore.ACTION_IMAGE_CAPTURE,
++            MediaStore.ACTION_IMAGE_CAPTURE_SECURE,
++            MediaStore.ACTION_VIDEO_CAPTURE,
++            MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA,
++            MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE,
++            MediaStore.INTENT_ACTION_VIDEO_CAMERA,
++            Intent.ACTION_VIEW,
++            Intent.ACTION_EDIT,
++            Intent.ACTION_PICK,
++            Intent.ACTION_GET_CONTENT);
++
++    private EvoAppVisibility() {}
++
++    static void start(Context context, Handler handler, UserManagerService users,
++            DefaultAppProvider defaults) {
++        final Runnable refresh = () -> {
++            final Map<Integer, Set<String>> packages = new HashMap<>();
++            final Map<Integer, String> homes = new HashMap<>();
++            for (int user : users.getUserIds()) {
++                final String value = Settings.Secure.getStringForUser(
++                        context.getContentResolver(), KEY, user);
++                if (value != null && !value.isEmpty()) {
++                    final Set<String> names = new HashSet<>(Arrays.asList(value.split(",")));
++                    names.remove("");
++                    packages.put(user, names);
++                }
++                final String home = defaults.getDefaultHome(user);
++                if (home != null) homes.put(user, home);
++            }
++            sHomes = homes;
++            sPrivate = packages;
++            PackageManagerService.invalidatePackageInfoCache();
++            ApplicationPackageManager.invalidateGetPackagesForUidCache();
++        };
++        context.getContentResolver().registerContentObserver(Settings.Secure.getUriFor(KEY),
++                false, new ContentObserver(handler) {
++                    @Override
++                    public void onChange(boolean selfChange, Uri uri) {
++                        refresh.run();
++                    }
++                }, UserHandle.USER_ALL);
++        context.getSystemService(RoleManager.class).addOnRoleHoldersChangedListenerAsUser(
++                handler::post, (role, user) -> {
++                    if (RoleManager.ROLE_HOME.equals(role)) refresh.run();
++                }, UserHandle.ALL);
++        handler.post(refresh);
++    }
++
++    /** Must run on the handler passed to {@link #start}. */
++    static void removeUser(int userId) {
++        final Map<Integer, Set<String>> packages = new HashMap<>(sPrivate);
++        final Map<Integer, String> homes = new HashMap<>(sHomes);
++        packages.remove(userId);
++        homes.remove(userId);
++        sPrivate = packages;
++        sHomes = homes;
++    }
++
++    static boolean isHiddenPackage(@Nullable String name) {
++        if (name == null) return false;
++        if (HIDDEN_PACKAGES.contains(name)) return true;
++        for (String prefix : ROM_PREFIXES) {
++            if (name.startsWith(prefix)) return true;
++        }
++        for (String manager : ROOT_MANAGERS) {
++            if (name.startsWith(manager) && (name.length() == manager.length()
++                    || name.charAt(manager.length()) == '.')) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /**
++     * Whether {@code target} must look uninstalled to {@code caller}.
++     *
++     * @param caller the {@link PackageStateInternal} or {@link SharedUserApi} of the caller
++     */
++    static boolean shouldFilter(int userId, int callingUid, @Nullable Object caller,
++            @NonNull PackageStateInternal target) {
++        final int callingAppId = UserHandle.getAppId(callingUid);
++        if (callingAppId < Process.FIRST_APPLICATION_UID || callingAppId == target.getAppId()) {
++            return false;
++        }
++        final String name = target.getPackageName();
++        if (isHiddenPackage(name)) {
++            return !isTrusted(UserHandle.getUserId(callingUid), caller);
++        }
++        // System targets stay visible: apps look up packages such as Play Store directly.
++        final Set<String> names = sPrivate.get(userId);
++        return names != null && names.contains(name) && !target.isSystem() && caller != null
++                && !isTrusted(UserHandle.getUserId(callingUid), caller);
++    }
++
++    /** Same check for a package that may have no state, for example after an uninstall. */
++    static boolean shouldHideFromUid(@NonNull Computer snapshot, int callingUid,
++            @Nullable String name) {
++        if (!isHiddenPackage(name)) return false;
++        final int callingAppId = UserHandle.getAppId(callingUid);
++        if (callingAppId < Process.FIRST_APPLICATION_UID) return false;
++        final PackageStateInternal target = snapshot.getPackageStateInternal(name);
++        if (target != null && target.getAppId() == callingAppId) return false;
++        final android.util.Pair<PackageStateInternal, SharedUserApi> caller =
++                snapshot.getPackageOrSharedUser(callingAppId);
++        return !isTrusted(UserHandle.getUserId(callingUid),
++                caller == null ? null : caller.first != null ? caller.first : caller.second);
++    }
++
++    /**
++     * Whether the caller may see {@code name} as the answer to an implicit media intent. Asking
++     * for the package itself does not count.
++     */
++    static boolean isMediaHandler(@NonNull Intent intent, @NonNull String name) {
++        return MEDIA_HANDLERS.contains(name) && intent.getPackage() == null
++                && intent.getComponent() == null && intent.getAction() != null
++                && MEDIA_ACTIONS.contains(intent.getAction());
++    }
++
++    /** Apps resolve a media intent first, then start the returned component explicitly. */
++    static boolean canStartExplicitly(@NonNull Intent intent, @NonNull String name) {
++        return MEDIA_HANDLERS.contains(name) && intent.getAction() != null
++                && MEDIA_ACTIONS.contains(intent.getAction());
++    }
++
++    private static boolean isTrusted(int userId, @Nullable Object caller) {
++        if (caller instanceof PackageStateInternal) {
++            return isTrustedPackage(userId, (PackageStateInternal) caller);
++        }
++        if (caller instanceof SharedUserApi) {
++            for (PackageStateInternal pkg : ((SharedUserApi) caller).getPackageStates()) {
++                if (pkg != null && isTrustedPackage(userId, pkg)) return true;
++            }
++        }
++        return false;
++    }
++
++    private static boolean isTrustedPackage(int userId, @NonNull PackageStateInternal caller) {
++        return caller.isSystem() || caller.isPrivileged()
++                || caller.getPackageName().equals(sHomes.get(userId));
++    }
++}
+diff --git a/services/core/java/com/android/server/pm/PackageManagerService.java b/services/core/java/com/android/server/pm/PackageManagerService.java
+index e16f34105..9ad190861 100644
+--- a/services/core/java/com/android/server/pm/PackageManagerService.java
++++ b/services/core/java/com/android/server/pm/PackageManagerService.java
+@@ -4239,6 +4239,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService
+             }
+             mReleaseOnSystemReady = null;
+         }
++        EvoAppVisibility.start(mContext, mHandler, mUserManager, mDefaultAppProvider);
+         mSystemReady = true;
+         ContentObserver co = new ContentObserver(mHandler) {
+             @Override
+@@ -4459,6 +4460,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService
+             mPermissionManager.onUserRemoved(userId);
+         }
+         mInstantAppRegistry.onUserRemoved(userId);
++        mHandler.post(() -> EvoAppVisibility.removeUser(userId));
+         mPackageMonitorCallbackHelper.onUserRemoved(userId);
+     }
+ 
+@@ -5147,9 +5149,13 @@ public class PackageManagerService implements PackageSender, TestUtilityService
+                 final List<String> packageNames = changedPackages.getPackageNames();
+                 for (int index = packageNames.size() - 1; index >= 0; index--) {
+                     // Filter out the changes if the calling package should not be able to see it.
++                    final String packageName = packageNames.get(index);
+                     final PackageStateInternal packageState =
+-                            snapshot.getPackageStateInternal(packageNames.get(index));
+-                    if (snapshot.shouldFilterApplication(packageState, callingUid, userId)) {
++                            snapshot.getPackageStateInternal(packageName);
++                    // Uninstalled packages have no state, so hidden ones need a check by name.
++                    if (snapshot.shouldFilterApplication(packageState, callingUid, userId)
++                            || EvoAppVisibility.shouldHideFromUid(
++                                    snapshot, callingUid, packageName)) {
+                         packageNames.remove(index);
+                     }
+                 }

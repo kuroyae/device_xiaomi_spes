@@ -35,3 +35,18 @@ ro.wlan.chip                   u:object_r:vendor_public_vendor_default_prop:s0
 
 # WiFi Display
 persist.vendor.setWFDInfo.     u:object_r:vendor_wfd_sys_debug_prop:s0
+
+# ROM identity and spoofing switches, kept away from ordinary apps
+persist.sys.dchooks.           u:object_r:rom_info_prop:s0
+persist.sys.gamehooks.         u:object_r:rom_info_prop:s0
+persist.sys.gphooks.           u:object_r:rom_info_prop:s0
+persist.sys.pihooks_           u:object_r:rom_info_prop:s0
+persist.sys.pixelprops.        u:object_r:rom_info_prop:s0
+persist.sys.pphooks.           u:object_r:rom_info_prop:s0
+persist.sys.snap.              u:object_r:rom_info_prop:s0
+persist.sys.spoof.             u:object_r:rom_info_prop:s0
+persist.sys.vending.           u:object_r:rom_info_prop:s0
+ro.evolution.                  u:object_r:rom_info_prop:s0
+ro.evolutionlegal.             u:object_r:rom_info_prop:s0
+ro.lineage.                    u:object_r:rom_info_prop:s0
+ro.modversion                  u:object_r:rom_info_prop:s0

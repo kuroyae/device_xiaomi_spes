@@ -1,0 +1,149 @@
+diff --git a/res/values-vi/evolution_strings.xml b/res/values-vi/evolution_strings.xml
+new file mode 100644
+index 0000000..e12f7b6
+--- /dev/null
++++ b/res/values-vi/evolution_strings.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources>
++    <string name="hide_applist_title">Ẩn danh sách ứng dụng</string>
++    <string name="hide_applist_summary">Không cho ứng dụng khác tìm thấy các ứng dụng đã chọn</string>
++</resources>
+diff --git a/res/values/evolution_strings.xml b/res/values/evolution_strings.xml
+index 51e19cb..0e5dc95 100644
+--- a/res/values/evolution_strings.xml
++++ b/res/values/evolution_strings.xml
+@@ -369,6 +369,10 @@
+     <string name="hide_developer_status_title">Hide developer status</string>
+     <string name="hide_developer_status_summary">Hide developer status from apps</string>
+ 
++    <!-- Hide applist -->
++    <string name="hide_applist_title">Hide applist</string>
++    <string name="hide_applist_summary">Keep other apps from finding the selected apps</string>
++
+     <!-- USB configuration -->
+     <string name="usb_default_config_title">USB configuration</string>
+     <string name="usb_default_config_summary">Choose the default behavior when connected to a device via USB</string>
+diff --git a/src/com/android/settings/security/HideAppListSettings.kt b/src/com/android/settings/security/HideAppListSettings.kt
+new file mode 100644
+index 0000000..35710e2
+--- /dev/null
++++ b/src/com/android/settings/security/HideAppListSettings.kt
+@@ -0,0 +1,43 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.settings.security
++
++import android.content.pm.UserInfo
++import android.provider.Settings
++
++import com.android.settings.R
++
++/** Picks the apps that other apps must not find. The package manager applies changes at once. */
++class HideAppListSettings: HideDeveloperStatusSettings() {
++
++    override fun getTitle() = R.string.hide_applist_title
++
++    override fun getKey() = Settings.Secure.HIDE_APPLIST
++
++    // The package manager never hides system apps, so do not offer them.
++    override fun canShowSystem() = false
++
++    override fun initSelection(users: List<UserInfo>) {
++        write(users, read())
++    }
++
++    override fun onAppToggled(users: List<UserInfo>, packageName: String, isChecked: Boolean) {
++        val apps = read()
++        if (isChecked) apps.add(packageName) else apps.remove(packageName)
++        write(users, apps)
++    }
++
++    private fun read(): MutableSet<String> =
++        Settings.Secure.getString(requireContext().contentResolver, getKey())
++            ?.split(",")?.filterTo(sortedSetOf()) { it.isNotBlank() } ?: sortedSetOf()
++
++    private fun write(users: List<UserInfo>, apps: Set<String>) {
++        val value = apps.joinToString(",")
++        for (info in users) {
++            Settings.Secure.putStringForUser(
++                requireContext().contentResolver, getKey(), value, info.id)
++        }
++    }
++}
+diff --git a/src/com/android/settings/security/HideDeveloperStatusSettings.kt b/src/com/android/settings/security/HideDeveloperStatusSettings.kt
+index 3704de5..5e1ca4f 100644
+--- a/src/com/android/settings/security/HideDeveloperStatusSettings.kt
++++ b/src/com/android/settings/security/HideDeveloperStatusSettings.kt
+@@ -50,7 +50,7 @@ import com.android.settings.R
+ 
+ import com.google.android.material.appbar.AppBarLayout
+ 
+-class HideDeveloperStatusSettings: Fragment(R.layout.hide_developer_status_layout) {
++open class HideDeveloperStatusSettings: Fragment(R.layout.hide_developer_status_layout) {
+ 
+     private lateinit var activityManager: ActivityManager
+     private lateinit var packageManager: PackageManager
+@@ -88,12 +88,20 @@ class HideDeveloperStatusSettings: Fragment(R.layout.hide_developer_status_layou
+         packageList = packageManager.getInstalledPackages(PackageManager.MATCH_ANY_USER)
+         userManager = UserManager.get(requireContext())
+         userInfos = userManager.getUsers()
+-        for (info in userInfos) {
++        initSelection(userInfos)
++    }
++
++    /** Copies the selection of the current user to every user. */
++    protected open fun initSelection(users: List<UserInfo>) {
++        for (info in users) {
+             hideDeveloperStatusUtils.setApps(requireContext(), info.id)
+         }
+     }
+ 
+-    private fun getTitle(): Int {
++    /** Whether the menu offers to list system apps. */
++    protected open fun canShowSystem() = true
++
++    protected open fun getTitle(): Int {
+         return R.string.hide_developer_status_title
+     }
+ 
+@@ -186,8 +194,8 @@ class HideDeveloperStatusSettings: Fragment(R.layout.hide_developer_status_layou
+ 
+         var menu = optionsMenu as Menu
+ 
+-        menu.findItem(R.id.show_system).setVisible(!showSystem)
+-        menu.findItem(R.id.hide_system).setVisible(showSystem)
++        menu.findItem(R.id.show_system).setVisible(canShowSystem() && !showSystem)
++        menu.findItem(R.id.hide_system).setVisible(canShowSystem() && showSystem)
+     }
+ 
+     /**
+@@ -197,7 +205,13 @@ class HideDeveloperStatusSettings: Fragment(R.layout.hide_developer_status_layou
+      */
+     private fun onListUpdate(packageName: String, isChecked: Boolean) {
+         if (packageName.isBlank()) return
+-        for (info in userInfos) {
++        onAppToggled(userInfos, packageName, isChecked)
++    }
++
++    protected open fun onAppToggled(
++        users: List<UserInfo>, packageName: String, isChecked: Boolean
++    ) {
++        for (info in users) {
+             if (isChecked) {
+                 hideDeveloperStatusUtils.addApp(requireContext(), packageName, info.id)
+             } else {
+@@ -210,7 +224,7 @@ class HideDeveloperStatusSettings: Fragment(R.layout.hide_developer_status_layou
+         }
+     }
+ 
+-    private fun getKey(): String {
++    protected open fun getKey(): String {
+         return Settings.Secure.HIDE_DEVELOPER_STATUS
+     }
+ 

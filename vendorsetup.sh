@@ -24,3 +24,16 @@ if [ -f "$goodix" ] && ! grep -q libhidlbase_shim.so "$goodix"; then
         chmod --reference="$goodix" "$goodix.new" && mv "$goodix.new" "$goodix"
 fi
 unset goodix
+
+# ROM hiding and the hide applist screen. patches/a_b.patch applies to a/b.
+for patch in "$PWD"/device/xiaomi/spes/patches/*.patch; do
+    project=$(basename "$patch" .patch | tr _ /)
+    if git -C "$project" apply --reverse --check "$patch" 2>/dev/null; then
+        continue
+    elif git -C "$project" apply --check "$patch"; then
+        git -C "$project" apply "$patch"
+    else
+        echo "spes: could not apply $patch" >&2
+    fi
+done
+unset patch project

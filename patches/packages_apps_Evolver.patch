@@ -1,0 +1,18 @@
+diff --git a/res/xml/evolution_settings_miscellaneous.xml b/res/xml/evolution_settings_miscellaneous.xml
+index ac90a89..2698872 100644
+--- a/res/xml/evolution_settings_miscellaneous.xml
++++ b/res/xml/evolution_settings_miscellaneous.xml
+@@ -19,6 +19,13 @@
+             android:title="@string/spoofing_title"
+             android:summary="@string/spoofing_summary"
+             android:fragment="org.evolution.settings.fragments.miscellaneous.Spoofing" />
++
++        <!-- Hide applist -->
++        <Preference
++            android:key="hide_applist_settings"
++            android:title="@string/hide_applist_title"
++            android:summary="@string/hide_applist_summary"
++            android:fragment="com.android.settings.security.HideAppListSettings" />
+     </PreferenceCategory>
+ 
+     <PreferenceCategory

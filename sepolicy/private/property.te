@@ -1,0 +1,2 @@
+# ROM identity and spoofing switches
+system_internal_prop(rom_info_prop)

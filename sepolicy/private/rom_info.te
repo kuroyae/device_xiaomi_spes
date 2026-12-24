@@ -1,0 +1,12 @@
+# Settings and system_server change the spoofing switches
+set_prop(system_app, rom_info_prop)
+set_prop(system_server, rom_info_prop)
+
+# Zygote hands the switches to the apps it forks, see SpoofProps
+get_prop(zygote, rom_info_prop)
+
+get_prop(gmscore_app, rom_info_prop)
+get_prop(platform_app, rom_info_prop)
+get_prop(priv_app, rom_info_prop)
+get_prop(shell, rom_info_prop)
+get_prop(updater_app, rom_info_prop)

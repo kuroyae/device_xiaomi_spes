@@ -1,0 +1,2372 @@
+diff --git a/libc/Android.bp b/libc/Android.bp
+index fd14aea..a25225e 100644
+--- a/libc/Android.bp
++++ b/libc/Android.bp
+@@ -960,6 +960,7 @@ cc_library_static {
+         "bionic/rand.cpp",
+         "bionic/readlink.cpp",
+         "bionic/realpath.cpp",
++        "bionic/custom_rom_hide.cpp",
+         "bionic/reboot.cpp",
+         "bionic/recv.cpp",
+         "bionic/recvmsg.cpp",
+@@ -1844,6 +1845,7 @@ cc_library_headers {
+ cc_library_headers {
+     name: "libc_llndk_headers",
+     visibility: [
++        "//bionic/tests",
+         "//external/musl",
+     ],
+     llndk: {
+@@ -3039,3 +3041,9 @@ filegroup {
+     name: "versioner-dependencies",
+     srcs: ["versioner-dependencies/**/*"],
+ }
++
++filegroup {
++    name: "custom_rom_hide_test_srcs",
++    srcs: ["bionic/custom_rom_hide.cpp"],
++    visibility: ["//bionic/tests"],
++}
+diff --git a/libc/SYSCALLS.TXT b/libc/SYSCALLS.TXT
+index 0db5d79..8a9acd3 100644
+--- a/libc/SYSCALLS.TXT
++++ b/libc/SYSCALLS.TXT
+@@ -156,12 +156,12 @@ int __openat:openat(int, const char*, int, mode_t) all
+ int __faccessat:faccessat(int, const char*, int)  all
+ int __fchmodat:fchmodat(int, const char*, mode_t)  all
+ int fchownat(int, const char*, uid_t, gid_t, int)  all
+-int fstatat64|fstatat:fstatat64(int, const char*, struct stat*, int)   lp32
+-int fstatat64|fstatat:newfstatat(int, const char*, struct stat*, int)  lp64
++int __fstatat64:fstatat64(int, const char*, struct stat*, int)   lp32
++int __fstatat:newfstatat(int, const char*, struct stat*, int)  lp64
+ int linkat(int, const char*, int, const char*, int)  all
+ int mkdirat(int, const char*, mode_t)  all
+ int mknodat(int, const char*, mode_t, dev_t)  all
+-ssize_t readlinkat(int, const char*, char*, size_t)  all
++int __readlinkat:readlinkat(int, const char*, char*, size_t)  all
+ int renameat2(int, const char*, int, const char*, unsigned)  all
+ int symlinkat(const char*, int, const char*)  all
+ int unlinkat(int, const char*, int)   all
+@@ -200,8 +200,8 @@ int __fstatfs:fstatfs(int, struct statfs*)  lp64
+ int __statfs64:statfs64(const char*, size_t, struct statfs*)  lp32
+ int __statfs:statfs(const char*, struct statfs*)  lp64
+ 
+-int fstat64|fstat:fstat64(int, struct stat*) lp32
+-int fstat64|fstat:fstat(int, struct stat*) lp64
++int __fstat64:fstat64(int, struct stat*) lp32
++int __fstat:fstat(int, struct stat*) lp64
+ 
+ # file system
+ int     chdir(const char*)              all
+@@ -217,7 +217,7 @@ ssize_t listxattr(const char*, char*, size_t) all
+ ssize_t llistxattr(const char*, char*, size_t) all
+ int     removexattr(const char*, const char*) all
+ int     lremovexattr(const char*, const char*) all
+-int statx(int, const char*, int, unsigned, struct statx*) all
++int __statx:statx(int, const char*, int, unsigned, struct statx*) all
+ int     swapon(const char*, int) all
+ int     swapoff(const char*) all
+ 
+diff --git a/libc/bionic/custom_rom_hide.cpp b/libc/bionic/custom_rom_hide.cpp
+new file mode 100644
+index 0000000..a1109d7
+--- /dev/null
++++ b/libc/bionic/custom_rom_hide.cpp
+@@ -0,0 +1,1264 @@
++/*
++ * Copyright (C) 2025-2026 AxionOS
++ * Copyright (C) 2026 VoltageOS
++ * Copyright (C) 2026 crDroid Android Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#include "custom_rom_hide.h"
++
++#include <ctype.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <linux/magic.h>
++#include <linux/memfd.h>
++#include <linux/stat.h>
++#include <stdio.h>
++#include <stdatomic.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <sys/statfs.h>
++#include <sys/syscall.h>
++#include <sys/sysmacros.h>
++#include <unistd.h>
++#include <private/android_filesystem_config.h>
++
++#define HIDE_MEMFD_TAG "mf"
++#define HIDE_MEMFD_NAME_PREFIX HIDE_MEMFD_TAG ":"
++#define HIDE_MEMFD_LINK_PREFIX "/memfd:" HIDE_MEMFD_TAG ":"
++#define HIDE_MEMFD_LINK_PREFIX_LEN (sizeof(HIDE_MEMFD_LINK_PREFIX) - 1)
++#define HIDE_TRACKED_FD_LIMIT 32768
++#define HIDE_TRACKED_FD_WORD_BITS 64
++#define HIDE_TRACKED_FD_WORD_COUNT (HIDE_TRACKED_FD_LIMIT / HIDE_TRACKED_FD_WORD_BITS)
++
++#ifndef OVERLAYFS_SUPER_MAGIC
++#define OVERLAYFS_SUPER_MAGIC 0x794c7630
++#endif
++#ifndef EROFS_SUPER_MAGIC_V1
++#define EROFS_SUPER_MAGIC_V1 0xe0f5e1e2
++#endif
++#ifndef TMPFS_MAGIC
++#define TMPFS_MAGIC 0x01021994
++#endif
++
++struct PrefixEntry {
++    const char* str;
++    size_t len;
++};
++#define PE(s) { s, sizeof(s) - 1 }
++
++static const char* const kBlockedDirnames[] = {
++    "addon.d", "init.d", "TWRP", nullptr
++};
++
++static const PrefixEntry kDirParents[] = {
++    PE("/system"), PE("/system/etc"),
++    PE("/system_ext"), PE("/system_ext/etc"),
++    PE("/product"), PE("/product/etc"),
++    PE("/vendor"), PE("/vendor/etc"),
++    PE("/odm"), PE("/odm/etc"),
++    PE("/etc"),
++    PE("/sdcard"), PE("/data/media/0"),
++    { nullptr, 0 }
++};
++
++static const PrefixEntry kFrameworkDirs[] = {
++    PE("/system/framework"),
++    PE("/system_ext/framework"),
++    PE("/product/framework"),
++    { nullptr, 0 }
++};
++
++static const PrefixEntry kOverlayDirs[] = {
++    PE("/system/overlay"),
++    PE("/system_ext/overlay"),
++    PE("/product/overlay"),
++    PE("/vendor/overlay"),
++    PE("/odm/overlay"),
++    { nullptr, 0 }
++};
++
++static const PrefixEntry kRomArtifactPrefixes[] = {
++    PE("org.lineageos."),
++    PE("org.libremobileos."),
++    PE("com.crdroid."),
++    PE("lineage-sdk"),
++    PE("lineagesettings"),
++    PE("co.aospa."),
++    PE("com.android.axion."),
++    PE("org.lunaris."),
++    PE("org.omnirom."),
++    PE("org.protonaosp."),
++    PE("org.evolution."),
++    { nullptr, 0 }
++};
++
++static const PrefixEntry kProcFilterKeywords[] = {
++    PE("lineage"), PE("Lineage"), PE("crdroid"), PE("crDroid"),
++    PE("omnirom"), PE("aospa"),
++    // "evolution" alone is an ordinary word, so match the names this ROM uses.
++    PE("org.evolution."), PE("ro.evolution"), PE("evolution_updates"),
++    PE("NavbarEvolution"), PE("FontEvo"), PE("pixelprops"), PE("pphooks"), PE("gphooks"),
++    PE("gamehooks"), PE("dchooks"), PE("pihooks"),
++    { nullptr, 0 }
++};
++
++static const PrefixEntry kConfigDirs[] = {
++    PE("/system/etc/selinux"),      PE("/system_ext/etc/selinux"),
++    PE("/product/etc/selinux"),     PE("/vendor/etc/selinux"),
++    PE("/odm/etc/selinux"),
++    PE("/system/etc/init"),         PE("/system_ext/etc/init"),
++    PE("/product/etc/init"),        PE("/vendor/etc/init"),
++    PE("/odm/etc/init"),
++    PE("/system/etc/permissions"),  PE("/system_ext/etc/permissions"),
++    PE("/product/etc/permissions"), PE("/vendor/etc/permissions"),
++    PE("/system/etc/sysconfig"),    PE("/system_ext/etc/sysconfig"),
++    PE("/product/etc/sysconfig"),
++    PE("/system/etc/vintf"),        PE("/system_ext/etc/vintf"),
++    PE("/product/etc/vintf"),       PE("/vendor/etc/vintf"),
++    { nullptr, 0 }
++};
++
++static const char* const kMountFilterKeywords[] = {
++    "/debug_ramdisk", "overlay", "magisk", "ksu", "KSU", "ksud", "apatch", "/data/adb", nullptr
++};
++
++static const char* const kAllowlistedPackages[] = {
++    "org.lineageos.updater",
++    "org.evolution.updater",
++    "org.penguinos.updater",
++    "com.penguin.laboratory",
++    nullptr
++};
++
++// Folders that root-related apps leave in shared storage. The storage is case-insensitive.
++static const char* const kHiddenStorageDirs[] = {
++    "MT2", nullptr
++};
++
++// MediaProvider serves shared storage over FUSE, so hiding a folder from it would hide the
++// folder from its owner too. The others are the owner itself and the system file providers.
++static const char* const kStorageAllowlistedPackages[] = {
++    "bin.mt.plus",
++    "bin.mt.plus.canary",
++    "com.android.providers.media.module",
++    "com.google.android.providers.media.module",
++    "com.android.externalstorage",
++    "android.process.media",
++    nullptr
++};
++
++#define DM_MAJOR 253u
++
++struct PartitionDevEntry {
++    const char* path;
++    unsigned int dm_minor;
++};
++
++static const PartitionDevEntry kPartitionDmMap[] = {
++    { "/system",     0 },
++    { "/vendor",     1 },
++    { "/product",    2 },
++    { "/system_ext", 3 },
++    { "/odm",        4 },
++    { nullptr,       0 },
++};
++
++static _Atomic(uint64_t) g_substituted_fd_bits[HIDE_TRACKED_FD_WORD_COUNT];
++static _Atomic(uid_t) g_kernel_mount_view_uid = static_cast<uid_t>(-1);
++
++void __libc_set_kernel_mount_view_uid(uid_t uid) {
++    atomic_store_explicit(&g_kernel_mount_view_uid, uid, memory_order_release);
++}
++
++static bool is_trackable_fd(int fd) {
++    return fd >= 0 && fd < HIDE_TRACKED_FD_LIMIT;
++}
++
++static bool is_tracked_fd(int fd) {
++    if (!is_trackable_fd(fd)) return false;
++    uint64_t bit = 1ULL << (fd % HIDE_TRACKED_FD_WORD_BITS);
++    uint64_t word = atomic_load_explicit(&g_substituted_fd_bits[fd / HIDE_TRACKED_FD_WORD_BITS],
++                                         memory_order_acquire);
++    return (word & bit) != 0;
++}
++
++static void register_fd(int fd) {
++    if (!is_trackable_fd(fd)) return;
++    uint64_t bit = 1ULL << (fd % HIDE_TRACKED_FD_WORD_BITS);
++    atomic_fetch_or_explicit(&g_substituted_fd_bits[fd / HIDE_TRACKED_FD_WORD_BITS], bit,
++                             memory_order_release);
++}
++
++void custom_rom_hide_unregister_fd(int fd) {
++    if (!is_trackable_fd(fd)) return;
++    uint64_t bit = 1ULL << (fd % HIDE_TRACKED_FD_WORD_BITS);
++    _Atomic(uint64_t)* word = &g_substituted_fd_bits[fd / HIDE_TRACKED_FD_WORD_BITS];
++    if ((atomic_load_explicit(word, memory_order_acquire) & bit) == 0) return;
++    atomic_fetch_and_explicit(word, ~bit, memory_order_release);
++}
++
++void custom_rom_hide_transfer_fd(int old_fd, int new_fd) {
++    if (new_fd < 0 || old_fd == new_fd) return;
++    if (is_tracked_fd(old_fd)) register_fd(new_fd);
++    else custom_rom_hide_unregister_fd(new_fd);
++}
++
++static inline int raw_openat(const char* path, int flags) {
++    return static_cast<int>(syscall(__NR_openat, AT_FDCWD, path, flags, 0));
++}
++
++static inline ssize_t raw_read(int fd, void* buf, size_t count) {
++    return syscall(__NR_read, fd, buf, count);
++}
++
++static inline ssize_t raw_write(int fd, const void* buf, size_t count) {
++    return syscall(__NR_write, fd, buf, count);
++}
++
++static bool write_fully(int fd, const char* buf, size_t count) {
++    while (count > 0) {
++        ssize_t n = raw_write(fd, buf, count);
++        if (n < 0 && errno == EINTR) continue;
++        if (n <= 0) return false;
++        buf += n;
++        count -= static_cast<size_t>(n);
++    }
++    return true;
++}
++
++static inline int raw_close(int fd) {
++    return static_cast<int>(syscall(__NR_close, fd));
++}
++
++static inline off_t raw_lseek(int fd, off_t offset, int whence) {
++    return syscall(__NR_lseek, fd, offset, whence);
++}
++
++static inline int raw_memfd_create(const char* name, unsigned int flags) {
++    return static_cast<int>(syscall(__NR_memfd_create, name, flags));
++}
++
++static inline ssize_t raw_readlinkat(const char* path, char* buf, size_t size) {
++    return syscall(__NR_readlinkat, AT_FDCWD, path, buf, size);
++}
++
++static inline int raw_fstatat(int dirfd, const char* path, struct stat* sb, int flags) {
++#if defined(__LP64__)
++    return static_cast<int>(syscall(__NR_newfstatat, dirfd, path, sb, flags));
++#else
++    return static_cast<int>(syscall(__NR_fstatat64, dirfd, path, sb, flags));
++#endif
++}
++
++static inline int raw_statx(int dirfd, const char* path, int flags, unsigned mask, struct statx* sx) {
++    return static_cast<int>(syscall(__NR_statx, dirfd, path, flags, mask, sx));
++}
++
++static inline int raw_statfs(const char* path, struct statfs* sf) {
++#if defined(__LP64__)
++    return static_cast<int>(syscall(__NR_statfs, path, sf));
++#else
++    return static_cast<int>(syscall(__NR_statfs64, path, sizeof(*sf), sf));
++#endif
++}
++
++static bool read_cmdline_name(char* out, size_t out_size) {
++    if (out_size == 0) return false;
++    int fd = raw_openat("/proc/self/cmdline", O_RDONLY);
++    if (fd < 0) return false;
++
++    ssize_t n = raw_read(fd, out, out_size - 1);
++    raw_close(fd);
++    if (n <= 0) return false;
++
++    out[n] = '\0';
++    if (char* colon = strchr(out, ':')) *colon = '\0';
++    return true;
++}
++
++static bool name_is_zygote(const char* name) {
++    size_t len = strlen(name);
++    static const char kZygoteSuffix[] = "_zygote";
++    size_t slen = sizeof(kZygoteSuffix) - 1;
++    if (len >= slen && strcmp(name + len - slen, kZygoteSuffix) == 0) return true;
++    if (strcmp(name, "zygote") == 0 || strcmp(name, "zygote64") == 0) return true;
++    if (strcmp(name, "usap32") == 0 || strcmp(name, "usap64") == 0) return true;
++    return false;
++}
++
++// installd runs dex2oat with the uid of the app it compiles, but in a domain that may not write
++// memfds. It is part of the system, so it can see the real files.
++static bool is_dex2oat() {
++    static const char kDex2oat[] = "/apex/com.android.art/bin/dex2oat";
++    int saved_errno = errno;
++    char exe[sizeof(kDex2oat)];
++    ssize_t n = raw_readlinkat("/proc/self/exe", exe, sizeof(exe) - 1);
++    errno = saved_errno;
++    return n == sizeof(kDex2oat) - 1 && memcmp(exe, kDex2oat, sizeof(kDex2oat) - 1) == 0;
++}
++
++static bool compute_exempt(bool* is_zygote) {
++    *is_zygote = false;
++    if (is_dex2oat()) return true;
++
++    char name[256];
++    if (!read_cmdline_name(name, sizeof(name))) return false;
++
++    if (name_is_zygote(name)) { *is_zygote = true; return true; }
++
++    for (const char* const* p = kAllowlistedPackages; *p; ++p) {
++        if (strcmp(name, *p) == 0) return true;
++    }
++    return false;
++}
++
++static bool is_app_process() {
++    // Hot on every property read. App uids never change, so cache per pid once the uid is an
++    // app's (zygote children get theirs on specializing); pid and answer share one word.
++    static _Atomic(uint64_t) cached = 0;
++    uint64_t pid = static_cast<uint32_t>(getpid());
++    uint64_t word = atomic_load_explicit(&cached, memory_order_relaxed);
++    if ((word >> 1) == pid) return (word & 1) != 0;
++
++    if ((getuid() % AID_USER_OFFSET) < AID_APP_START) return false;
++    bool is_zygote = false;
++    bool exempt = compute_exempt(&is_zygote);
++    if (is_zygote) return false;
++    atomic_store_explicit(&cached, (pid << 1) | (exempt ? 0 : 1), memory_order_relaxed);
++    return !exempt;
++}
++
++static const char* path_basename(const char* path) {
++    const char* slash = strrchr(path, '/');
++    return slash ? slash + 1 : path;
++}
++
++static bool path_parent_equals(const char* path, const char* parent, size_t plen) {
++    if (strncmp(path, parent, plen) != 0) return false;
++    return path[plen] == '/';
++}
++
++static bool basename_is_rom_artifact(const char* name) {
++    for (const PrefixEntry* p = kRomArtifactPrefixes; p->str; ++p) {
++        if (strncmp(name, p->str, p->len) == 0) return true;
++    }
++    return false;
++}
++
++static bool name_has_rom_keyword(const char* name) {
++    for (const PrefixEntry* kw = kProcFilterKeywords; kw->str; ++kw) {
++        if (strstr(name, kw->str) != nullptr) return true;
++    }
++    return false;
++}
++
++static bool dir_is_config(const char* dir_path) {
++    for (const PrefixEntry* d = kConfigDirs; d->str; ++d) {
++        if (strcmp(dir_path, d->str) == 0) return true;
++    }
++    return false;
++}
++
++static bool is_rom_framework_artifact(const char* path) {
++    const char* rest = nullptr;
++    for (const PrefixEntry* d = kFrameworkDirs; d->str; ++d) {
++        if (strncmp(path, d->str, d->len) == 0 && path[d->len] == '/') {
++            rest = path + d->len + 1;
++            break;
++        }
++    }
++    if (!rest) return false;
++    const char* slash = strrchr(rest, '/');
++    return basename_is_rom_artifact(slash ? slash + 1 : rest);
++}
++
++static bool is_rom_overlay(const char* path) {
++    const char* rest = nullptr;
++    for (const PrefixEntry* d = kOverlayDirs; d->str; ++d) {
++        if (strncmp(path, d->str, d->len) == 0 && path[d->len] == '/') {
++            rest = path + d->len + 1;
++            break;
++        }
++    }
++    if (!rest) return false;
++    const char* slash = strrchr(rest, '/');
++    const char* base = slash ? slash + 1 : rest;
++    return basename_is_rom_artifact(base) || name_has_rom_keyword(base);
++}
++
++static bool is_blocked_dir(const char* path) {
++    const char* base = path_basename(path);
++
++    bool name_match = false;
++    for (const char* const* dn = kBlockedDirnames; *dn; ++dn) {
++        if (strcmp(base, *dn) == 0) { name_match = true; break; }
++    }
++    if (!name_match) return false;
++
++    for (const PrefixEntry* pp = kDirParents; pp->str; ++pp) {
++        if (path_parent_equals(path, pp->str, pp->len)) return true;
++    }
++    return false;
++}
++
++static bool is_hidden_storage_name(const char* name, size_t len) {
++    for (const char* const* d = kHiddenStorageDirs; *d; ++d) {
++        if (strlen(*d) == len && strncasecmp(name, *d, len) == 0) return true;
++    }
++    return false;
++}
++
++// Returns the next path component, skipping empty and "." ones, or nullptr at the end.
++static const char* next_component(const char** pos, size_t* len) {
++    const char* p = *pos;
++    while (true) {
++        while (*p == '/') ++p;
++        if (*p == '\0') return nullptr;
++        const char* start = p;
++        while (*p != '\0' && *p != '/') ++p;
++        *len = static_cast<size_t>(p - start);
++        if (*len == 1 && start[0] == '.') continue;
++        *pos = p;
++        return start;
++    }
++}
++
++// Whether path is a hidden folder at the root of shared storage, or something inside it.
++static bool is_hidden_storage_path(const char* path) {
++    // "#" stands for a user id.
++    static const char* const kRoots[][5] = {
++        { "sdcard", nullptr },
++        { "mnt", "sdcard", nullptr },
++        { "storage", "emulated", "#", nullptr },
++        { "storage", "self", "primary", nullptr },
++        { "data", "media", "#", nullptr },
++        { "mnt", "user", "#", "primary", nullptr },
++    };
++    static const char* const kDeepRoots[][5] = {
++        { "mnt", "user", "#", "emulated", "#" },
++        { "mnt", "pass_through", "#", "emulated", "#" },
++        { "mnt", "installer", "#", "emulated", "#" },
++        { "mnt", "androidwritable", "#", "emulated", "#" },
++    };
++
++    auto matches = [path](const char* const* root) {
++        const char* pos = path;
++        size_t len = 0;
++        for (size_t i = 0; i < 5 && root[i]; ++i) {
++            const char* part = next_component(&pos, &len);
++            if (!part) return false;
++            if (root[i][0] == '#') {
++                for (size_t j = 0; j < len; ++j) {
++                    if (part[j] < '0' || part[j] > '9') return false;
++                }
++            } else if (strlen(root[i]) != len || strncmp(part, root[i], len) != 0) {
++                return false;
++            }
++        }
++        const char* name = next_component(&pos, &len);
++        return name && is_hidden_storage_name(name, len);
++    };
++
++    for (const auto& root : kRoots) if (matches(root)) return true;
++    for (const auto& root : kDeepRoots) if (matches(root)) return true;
++    return false;
++}
++
++static bool can_access_hidden_storage() {
++    char name[256];
++    if (!read_cmdline_name(name, sizeof(name))) return false;
++    for (const char* const* p = kStorageAllowlistedPackages; *p; ++p) {
++        if (strcmp(name, *p) == 0) return true;
++    }
++    return false;
++}
++
++static bool is_rom_path(const char* path) {
++    if (!path || path[0] != '/') return false;
++
++    size_t len = strlen(path);
++    bool has_trailing = len > 1 && path[len - 1] == '/';
++    char stack_buf[512];
++    const char* clean = path;
++    if (has_trailing) {
++        if (len >= sizeof(stack_buf)) len = sizeof(stack_buf) - 1;
++        memcpy(stack_buf, path, len);
++        while (len > 1 && stack_buf[len - 1] == '/') len--;
++        stack_buf[len] = '\0';
++        clean = stack_buf;
++    }
++
++    if (is_blocked_dir(clean)) return true;
++    if (is_rom_framework_artifact(clean)) return true;
++    if (is_hidden_storage_path(path)) return !can_access_hidden_storage();
++    return false;
++}
++
++static bool resolve_fd_path(int fd, char* buf, size_t size) {
++    char proc_link[64];
++    if (fd < 0 || size < 2) return false;
++    snprintf(proc_link, sizeof(proc_link), "/proc/self/fd/%d", fd);
++    ssize_t n = raw_readlinkat(proc_link, buf, size - 1);
++    if (n > 0 && static_cast<size_t>(n) < size - 1) {
++        buf[n] = '\0';
++        return true;
++    }
++    return false;
++}
++
++// Checks the aligned word around addr with a syscall that copies it in and then rejects its
++// invalid first argument. Unlike process_vm_readv(), this does not pin the page: kernels with the
++// fix for CVE-2020-29374 break copy-on-write when a private page is pinned, even for reading. Path
++// literals often share pages with code, so that left private copies of executable system pages.
++static bool is_readable(uintptr_t addr) {
++    const uintptr_t word = addr & ~(sizeof(uint64_t) - 1);
++    return syscall(__NR_rt_sigprocmask, ~0, word, nullptr, sizeof(uint64_t)) == 0
++            || errno != EFAULT;
++}
++
++static ssize_t safe_copy_string(const char* addr, char* buf, size_t size) {
++    if (!addr || size == 0) return -1;
++
++    // The smallest page size, so also correct on kernels with larger pages.
++    constexpr uintptr_t kPage = 4096;
++    int saved_errno = errno;
++    ssize_t result = -1;
++
++    for (size_t i = 0; i < size - 1; ++i) {
++        const uintptr_t p = reinterpret_cast<uintptr_t>(addr) + i;
++        if ((i == 0 || p % kPage == 0) && !is_readable(p)) break;
++        buf[i] = addr[i];
++        if (buf[i] == '\0') {
++            result = static_cast<ssize_t>(i);
++            break;
++        }
++    }
++
++    errno = saved_errno;
++    return result;
++}
++
++bool custom_rom_hide_should_block(const char* path) {
++    if (!path || reinterpret_cast<uintptr_t>(path) < 0x1000000) return false;
++    if (!is_app_process()) return false;
++
++    char local[512];
++    if (safe_copy_string(path, local, sizeof(local)) < 0) return false;
++    if (local[0] != '/') return false;
++    return is_rom_path(local);
++}
++
++bool custom_rom_hide_should_block_at(int dirfd, const char* path) {
++    if (!path || reinterpret_cast<uintptr_t>(path) < 0x1000000) return false;
++    if (!is_app_process()) return false;
++
++    int saved_errno = errno;
++    bool result = false;
++
++    char local[512];
++    if (safe_copy_string(path, local, sizeof(local)) < 0) return false;
++
++    if (local[0] == '/') {
++        result = is_rom_path(local);
++    } else if (dirfd != AT_FDCWD) {
++        size_t plen = strlen(local);
++        bool candidate = plen > 0 && local[plen - 1] == '/';
++        if (!candidate) {
++            const char* base = path_basename(local);
++            for (const char* const* dn = kBlockedDirnames; *dn; ++dn) {
++                if (strcmp(base, *dn) == 0) { candidate = true; break; }
++            }
++            if (!candidate && basename_is_rom_artifact(base)) candidate = true;
++            for (const char* const* d = kHiddenStorageDirs; !candidate && *d; ++d) {
++                if (strcasestr(local, *d) != nullptr) candidate = true;
++            }
++        }
++        if (candidate) {
++            char dir_path[256];
++            if (resolve_fd_path(dirfd, dir_path, sizeof(dir_path))) {
++                char full_path[512];
++                snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, local);
++                result = is_rom_path(full_path);
++            }
++        }
++    }
++
++    errno = saved_errno;
++    return result;
++}
++
++bool custom_rom_hide_is_empty_path(const char* path) {
++    if (!path) return true;
++    char local[2];
++    return safe_copy_string(path, local, sizeof(local)) == 0;
++}
++
++bool custom_rom_hide_should_filter_dirent(int dirfd, const char* name) {
++    if (!name || reinterpret_cast<uintptr_t>(name) < 0x1000000) return false;
++    if (!is_app_process()) return false;
++
++    if (name[0] == '.' && (name[1] == '\0'
++            || (name[1] == '.' && name[2] == '\0'))) {
++        return false;
++    }
++
++    bool maybe = false;
++    for (const char* const* dn = kBlockedDirnames; *dn; ++dn) {
++        if (strcmp(name, *dn) == 0) { maybe = true; break; }
++    }
++    if (!maybe && basename_is_rom_artifact(name)) maybe = true;
++    if (!maybe && name_has_rom_keyword(name)) maybe = true;
++    if (!maybe && is_hidden_storage_name(name, strlen(name))) maybe = true;
++    if (!maybe) return false;
++
++    int saved_errno = errno;
++    bool result = false;
++
++    char dir_path[384];
++    if (resolve_fd_path(dirfd, dir_path, sizeof(dir_path))) {
++        char full_path[640];
++        int n = snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, name);
++        if (n > 0 && static_cast<size_t>(n) < sizeof(full_path)) {
++            // Overlays are hidden from listings only: apps open their own RROs by path.
++            result = is_rom_path(full_path) || is_rom_overlay(full_path) ||
++                     (dir_is_config(dir_path) && name_has_rom_keyword(name));
++        }
++    }
++
++    errno = saved_errno;
++    return result;
++}
++
++static int create_encoded_memfd(const char* path) {
++    char memfd_name[250];
++    snprintf(memfd_name, sizeof(memfd_name), HIDE_MEMFD_NAME_PREFIX "%s", path);
++    int fd = raw_memfd_create(memfd_name, 0);
++    if (fd >= 0) register_fd(fd);
++    return fd;
++}
++
++static bool decode_encoded_memfd_link(const char* link, char* out, size_t out_size) {
++    if (!link || !out || out_size == 0) return false;
++    if (strncmp(link, HIDE_MEMFD_LINK_PREFIX, HIDE_MEMFD_LINK_PREFIX_LEN) != 0) return false;
++
++    const char* real_path = link + HIDE_MEMFD_LINK_PREFIX_LEN;
++    size_t real_len = strlen(real_path);
++    const char* deleted_suffix = strstr(real_path, " (deleted)");
++    if (deleted_suffix) real_len = static_cast<size_t>(deleted_suffix - real_path);
++    if (real_len == 0 || real_len >= out_size) return false;
++
++    memcpy(out, real_path, real_len);
++    out[real_len] = '\0';
++    return true;
++}
++
++static bool resolve_encoded_memfd_path(int fd, char* out, size_t out_size) {
++    if (!is_tracked_fd(fd)) return false;
++
++    char fd_path[512];
++    if (!resolve_fd_path(fd, fd_path, sizeof(fd_path))) return false;
++    bool decoded = decode_encoded_memfd_link(fd_path, out, out_size);
++    if (!decoded) custom_rom_hide_unregister_fd(fd);
++    return decoded;
++}
++
++ssize_t custom_rom_hide_readlink_post(char* buf, size_t size, ssize_t ret) {
++    if (ret <= 0 || !is_app_process()) return ret;
++
++    if (ret > static_cast<ssize_t>(HIDE_MEMFD_LINK_PREFIX_LEN) &&
++        strncmp(buf, HIDE_MEMFD_LINK_PREFIX, HIDE_MEMFD_LINK_PREFIX_LEN) == 0) {
++        char temp[512];
++        size_t copy_len = static_cast<size_t>(ret) < sizeof(temp) - 1 ? static_cast<size_t>(ret) : sizeof(temp) - 1;
++        memcpy(temp, buf, copy_len);
++        temp[copy_len] = '\0';
++
++        char real_path[512];
++        if (!decode_encoded_memfd_link(temp, real_path, sizeof(real_path))) return ret;
++        size_t real_len = strlen(real_path);
++
++        if (real_len > 0 && real_len <= size) {
++            memcpy(buf, real_path, real_len);
++            return static_cast<ssize_t>(real_len);
++        }
++    }
++    return ret;
++}
++
++enum ProcFilterType {
++    PROC_FILTER_NONE, PROC_FILTER_MAPS, PROC_FILTER_MOUNTS,
++    PROC_FILTER_MOUNTINFO, PROC_FILTER_FILESYSTEMS, PROC_FILTER_CMDLINE,
++};
++
++static ProcFilterType get_proc_filter_type(const char* path) {
++    if (!path || reinterpret_cast<uintptr_t>(path) < 0x1000000) return PROC_FILTER_NONE;
++    if (strcmp(path, "/proc/cmdline") == 0) return PROC_FILTER_CMDLINE;
++    if (strcmp(path, "/proc/filesystems") == 0) return PROC_FILTER_FILESYSTEMS;
++    if (strncmp(path, "/proc/", 6) != 0) return PROC_FILTER_NONE;
++
++    const char* leaf = nullptr;
++    if (strncmp(path, "/proc/self/", 11) == 0) leaf = path + 11;
++    else if (strncmp(path, "/proc/thread-self/", 18) == 0) leaf = path + 18;
++    else {
++        const char* p = path + 6;
++        while (*p >= '0' && *p <= '9') p++;
++        if (*p == '/' && *(p + 1) != '\0') leaf = p + 1;
++        else leaf = path + 6;
++    }
++
++    if (!leaf) return PROC_FILTER_NONE;
++
++    const char* leaf_base = strrchr(leaf, '/');
++    leaf_base = leaf_base ? leaf_base + 1 : leaf;
++
++    if (strcmp(leaf_base, "maps") == 0) return PROC_FILTER_MAPS;
++    if (strcmp(leaf_base, "mounts") == 0) return PROC_FILTER_MOUNTS;
++    if (strcmp(leaf_base, "mountinfo") == 0) return PROC_FILTER_MOUNTINFO;
++
++    return PROC_FILTER_NONE;
++}
++
++static bool line_has_blocked_segment(const char* line) {
++    const char* path = strchr(line, '/');
++    if (!path) return false;
++
++    if (is_rom_framework_artifact(path)) return true;
++    if (is_rom_overlay(path)) return true;
++
++    for (const PrefixEntry* kw = kProcFilterKeywords; kw->str; ++kw) {
++        const char* p = path;
++        while ((p = strstr(p, kw->str)) != nullptr) {
++            char before = (p == line) ? '/' : p[-1];
++            char after = p[kw->len];
++            bool lb = before == '/' || before == ' ' || before == '\0';
++            bool rb = after == '/' || after == ' ' || after == '.' || after == '\0' || after == '\n';
++            if (lb && rb) return true;
++            p += kw->len;
++        }
++    }
++    return false;
++}
++
++static bool line_contains_any(const char* line, const char* const* keywords) {
++    for (const char* const* kw = keywords; *kw; ++kw) {
++        if (strstr(line, *kw) != nullptr) return true;
++    }
++    return false;
++}
++
++static bool should_filter_line(ProcFilterType type, const char* line) {
++    switch (type) {
++        case PROC_FILTER_MAPS: return line_has_blocked_segment(line);
++        case PROC_FILTER_MOUNTS:
++        case PROC_FILTER_MOUNTINFO: return line_contains_any(line, kMountFilterKeywords);
++        case PROC_FILTER_FILESYSTEMS: return strstr(line, "overlay") != nullptr;
++        default: return false;
++    }
++}
++
++static char* read_file_raw(int fd, size_t* out_size) {
++    size_t capacity = 16384;
++    size_t size = 0;
++    char* buf = static_cast<char*>(malloc(capacity));
++    if (!buf) return nullptr;
++
++    ssize_t n;
++    while (true) {
++        n = pread(fd, buf + size, capacity - size - 1, size);
++        if (n < 0 && errno == EINTR) continue;
++        if (n < 0) { free(buf); return nullptr; }
++        if (n == 0) break;
++        size += n;
++        if (size >= capacity - 1) {
++            capacity *= 2;
++            char* new_buf = static_cast<char*>(realloc(buf, capacity));
++            if (!new_buf) { free(buf); return nullptr; }
++            buf = new_buf;
++        }
++    }
++    buf[size] = '\0';
++    *out_size = size;
++    return buf;
++}
++
++typedef bool (*LinePredicate)(const char* line, void* ctx);
++// Returns false if the line could not be written.
++typedef bool (*LineWriter)(int mem_fd, char* line, size_t line_len, void* ctx);
++
++// Drops a substitute that could not be filled, so that the caller keeps the original file.
++static int discard_memfd(int mem_fd) {
++    custom_rom_hide_unregister_fd(mem_fd);
++    raw_close(mem_fd);
++    return -1;
++}
++
++static bool write_line_raw(int mem_fd, char* line, size_t line_len, void*) {
++    return write_fully(mem_fd, line, line_len);
++}
++
++static int filter_file_with(const char* path, int source_fd, LinePredicate drop, LineWriter writer, void* ctx) {
++    size_t file_size = 0;
++    char* content = read_file_raw(source_fd, &file_size);
++    if (!content) return -1;
++
++    int mem_fd = create_encoded_memfd(path);
++    if (mem_fd < 0) {
++        free(content);
++        return -1;
++    }
++
++    char* pos = content;
++    while (*pos) {
++        char* eol = strchr(pos, '\n');
++        size_t line_len = eol ? static_cast<size_t>(eol - pos + 1) : strlen(pos);
++        char saved = pos[line_len];
++        pos[line_len] = '\0';
++        if ((!drop || !drop(pos, ctx)) &&
++            !(writer ? writer : write_line_raw)(mem_fd, pos, line_len, ctx)) {
++            free(content);
++            return discard_memfd(mem_fd);
++        }
++        pos[line_len] = saved;
++        pos += line_len;
++    }
++
++    free(content);
++    raw_lseek(mem_fd, 0, SEEK_SET);
++    return mem_fd;
++}
++
++static void replace_all_cmdline(char* content, size_t len, const char* needle, size_t needle_len,
++                                const char* replacement, size_t replacement_len) {
++    if (needle_len == 0 || needle_len != replacement_len) return;
++
++    char* end = content + strnlen(content, len);
++    for (char* p = content; p < end;) {
++        char* hit = strstr(p, needle);
++        if (!hit || hit >= end) break;
++        memcpy(hit, replacement, needle_len);
++        p = hit + needle_len;
++    }
++}
++
++#define REPLACE_CMDLINE_LITERAL(content, len, needle, replacement) \
++    do { \
++        static_assert(sizeof(needle) == sizeof(replacement), \
++                      "cmdline replacement must preserve byte length"); \
++        replace_all_cmdline(content, len, needle, sizeof(needle) - 1, replacement, \
++                            sizeof(replacement) - 1); \
++    } while (false)
++
++static bool filter_cmdline(int mem_fd, char* content, size_t len) {
++    REPLACE_CMDLINE_LITERAL(content, len, "androidboot.verifiedbootstate=orange", "androidboot.verifiedbootstate=green ");
++    REPLACE_CMDLINE_LITERAL(content, len, "androidboot.verifiedbootstate=yellow", "androidboot.verifiedbootstate=green ");
++    REPLACE_CMDLINE_LITERAL(content, len, "androidboot.flash.locked=0", "androidboot.flash.locked=1");
++    REPLACE_CMDLINE_LITERAL(content, len, "androidboot.vbmeta.device_state=unlocked", "androidboot.vbmeta.device_state=locked  ");
++    return write_fully(mem_fd, content, strnlen(content, len));
++}
++
++struct MountDm { const char* mnt; const char* dev; };
++static const MountDm kMountDm[] = {
++    { " /system ",     "/dev/block/dm-0" },
++    { " /vendor ",     "/dev/block/dm-1" },
++    { " /product ",    "/dev/block/dm-2" },
++    { " /system_ext ", "/dev/block/dm-3" },
++    { " /odm ",        "/dev/block/dm-4" },
++    { nullptr,         nullptr },
++};
++
++static bool write_spoofed_mount_line(int mem_fd, char* line, size_t line_len, void*) {
++    if (!strstr(line, "/dev/block/loop")) {
++        const char* replacement = nullptr;
++        for (const MountDm* m = kMountDm; m->mnt; ++m) {
++            if (strstr(line, m->mnt)) { replacement = m->dev; break; }
++        }
++        if (!replacement &&
++            (strstr(line, " / / ") || strstr(line, " / ext4") ||
++             strstr(line, " / erofs") || strstr(line, " / f2fs")))
++            replacement = "/dev/block/dm-0";
++
++        if (replacement) {
++            // Only partition mounts participate in this compatibility view.
++            char* rw_delim = strstr(line, ",rw,");
++            if (rw_delim) { rw_delim[1] = 'r'; rw_delim[2] = 'o'; }
++            rw_delim = strstr(line, " rw,");
++            if (rw_delim) { rw_delim[1] = 'r'; rw_delim[2] = 'o'; }
++            rw_delim = strstr(line, ",rw ");
++            if (rw_delim) { rw_delim[1] = 'r'; rw_delim[2] = 'o'; }
++            char* dev_start = strstr(line, "/dev/block/");
++            if (!dev_start) dev_start = strstr(line, "/dev/root");
++
++            if (dev_start) {
++                char* dev_end = strchr(dev_start, ' ');
++                if (!dev_end) dev_end = dev_start + strlen(dev_start);
++                return write_fully(mem_fd, line, dev_start - line) &&
++                       write_fully(mem_fd, replacement, strlen(replacement)) &&
++                       write_fully(mem_fd, dev_end, line_len - (dev_end - line));
++            }
++        }
++    }
++    return write_fully(mem_fd, line, line_len);
++}
++
++static bool drop_proc_line(const char* line, void* ctx) {
++    return should_filter_line(*static_cast<ProcFilterType*>(ctx), line);
++}
++
++static int custom_rom_hide_filter_proc(const char* path, int source_fd) {
++    if (!is_app_process()) return -1;
++    if (!path || reinterpret_cast<uintptr_t>(path) < 0x1000000) return -1;
++
++    int saved_errno = errno;
++    ProcFilterType type = get_proc_filter_type(path);
++    if (type == PROC_FILTER_NONE) { errno = saved_errno; return -1; }
++
++    if ((type == PROC_FILTER_MOUNTS || type == PROC_FILTER_MOUNTINFO) &&
++        atomic_load_explicit(&g_kernel_mount_view_uid, memory_order_acquire) == getuid()) {
++        errno = saved_errno;
++        return -1;
++    }
++
++    if (type != PROC_FILTER_CMDLINE) {
++        LineWriter writer = (type == PROC_FILTER_MOUNTS || type == PROC_FILTER_MOUNTINFO)
++                ? write_spoofed_mount_line : write_line_raw;
++        int mem_fd = filter_file_with(path, source_fd, drop_proc_line, writer, &type);
++        errno = saved_errno;
++        return mem_fd;
++    }
++
++    size_t file_size = 0;
++    char* content = read_file_raw(source_fd, &file_size);
++    if (!content) { errno = saved_errno; return -1; }
++
++    int mem_fd = create_encoded_memfd(path);
++    if (mem_fd < 0) { free(content); errno = saved_errno; return -1; }
++
++    bool written = filter_cmdline(mem_fd, content, file_size);
++    free(content);
++    if (!written) {
++        discard_memfd(mem_fd);
++        errno = saved_errno;
++        return -1;
++    }
++    raw_lseek(mem_fd, 0, SEEK_SET);
++    errno = saved_errno;
++    return mem_fd;
++}
++
++static bool is_selinux_policy_path(const char* path) {
++    if (!strstr(path, "/selinux/")) return false;
++    const char* base = path_basename(path);
++    return strstr(base, "_contexts") != nullptr
++        || strstr(base, "sepolicy.cil") != nullptr;
++}
++
++static bool line_has_rom_keyword(const char* line) {
++    for (const PrefixEntry* kw = kProcFilterKeywords; kw->str; ++kw) {
++        if (strstr(line, kw->str) != nullptr) return true;
++    }
++    return false;
++}
++
++static bool drop_sepolicy_line(const char* line, void*) {
++    return line_has_rom_keyword(line);
++}
++
++static int custom_rom_hide_filter_sepolicy(const char* path, int source_fd) {
++    if (!is_app_process()) return -1;
++    if (!path || reinterpret_cast<uintptr_t>(path) < 0x1000000) return -1;
++
++    int saved_errno = errno;
++    if (!is_selinux_policy_path(path)) { errno = saved_errno; return -1; }
++
++    int mem_fd = filter_file_with(path, source_fd, drop_sepolicy_line, write_line_raw, nullptr);
++    errno = saved_errno;
++    return mem_fd;
++}
++
++#ifndef CUSTOM_ROM_HIDE_FILTER_VINTF
++#define CUSTOM_ROM_HIDE_FILTER_VINTF 1
++#endif
++
++#if CUSTOM_ROM_HIDE_FILTER_VINTF
++static const char* const kVintfFilterPaths[] = {
++    "/system/etc/vintf/compatibility_matrix.xml", "/system/etc/vintf/compatibility_matrix.device.xml",
++    "/vendor/etc/vintf/compatibility_matrix.xml", "/vendor/etc/vintf/compatibility_matrix.device.xml",
++    "/product/etc/vintf/compatibility_matrix.xml", "/product/etc/vintf/compatibility_matrix.device.xml",
++    "/system_ext/etc/vintf/compatibility_matrix.xml", "/system_ext/etc/vintf/compatibility_matrix.device.xml",
++    "/odm/etc/vintf/compatibility_matrix.xml", "/odm/etc/vintf/compatibility_matrix.device.xml",
++    "/system/etc/vintf/manifest.xml", "/vendor/etc/vintf/manifest.xml", "/product/etc/vintf/manifest.xml",
++    "/system_ext/etc/vintf/manifest.xml", "/odm/etc/vintf/manifest.xml", nullptr
++};
++
++static const char* const kVintfFilterKeywords[] = {
++    "lineage", "Lineage", "crdroid", "crDroid", nullptr
++};
++#endif
++
++static int custom_rom_hide_filter_vintf(const char* path, int source_fd) {
++#if !CUSTOM_ROM_HIDE_FILTER_VINTF
++    (void) path;
++    (void) source_fd;
++    return -1;
++#else
++    if (!is_app_process()) return -1;
++    if (!path || reinterpret_cast<uintptr_t>(path) < 0x1000000) return -1;
++
++    int saved_errno = errno;
++    bool match = false;
++    for (const char* const* p = kVintfFilterPaths; *p; ++p) {
++        if (strcmp(path, *p) == 0) { match = true; break; }
++    }
++    if (!match) { errno = saved_errno; return -1; }
++
++    struct VintfCtx {
++        int skip_depth;
++    } ctx = {};
++    int mem_fd = filter_file_with(path, source_fd, [](const char* line, void* raw_ctx) {
++        VintfCtx* ctx = static_cast<VintfCtx*>(raw_ctx);
++        bool keyword_hit = line_contains_any(line, kVintfFilterKeywords);
++        bool opens_block = strstr(line, "<hal") != nullptr || strstr(line, "<interface") != nullptr;
++        bool closes_block = strstr(line, "</hal>") != nullptr || strstr(line, "</interface>") != nullptr;
++
++        if (ctx->skip_depth > 0) {
++            if (opens_block) ctx->skip_depth++;
++            if (closes_block) ctx->skip_depth--;
++            return true;
++        }
++        if (keyword_hit) {
++            if (opens_block && !closes_block) ctx->skip_depth = 1;
++            return true;
++        }
++        return false;
++    }, write_line_raw, &ctx);
++    if (mem_fd >= 0 && ctx.skip_depth != 0) {
++        custom_rom_hide_unregister_fd(mem_fd);
++        raw_close(mem_fd);
++        errno = saved_errno;
++        return -1;
++    }
++    errno = saved_errno;
++    return mem_fd;
++#endif
++}
++
++int custom_rom_hide_openat(int dirfd, const char* path, int flags, mode_t mode) {
++    if (custom_rom_hide_should_block_at(dirfd, path)) {
++        errno = ENOENT;
++        return -1;
++    }
++
++    int source_fd = static_cast<int>(syscall(__NR_openat, dirfd, path, flags, mode));
++    if (source_fd < 0 || !is_app_process()) return source_fd;
++
++    // Leave special opens and all write access to the kernel. Substitution must
++    // not bypass O_NOFOLLOW, O_DIRECTORY, O_PATH or creation semantics.
++    if ((flags & ~(O_CLOEXEC | O_LARGEFILE)) != O_RDONLY) return source_fd;
++
++    int saved_errno = errno;
++    char resolved[512];
++    if (!resolve_fd_path(source_fd, resolved, sizeof(resolved))) {
++        errno = saved_errno;
++        return source_fd;
++    }
++
++    int filtered_fd = custom_rom_hide_filter_proc(resolved, source_fd);
++    if (filtered_fd < 0) filtered_fd = custom_rom_hide_filter_vintf(resolved, source_fd);
++    if (filtered_fd < 0) filtered_fd = custom_rom_hide_filter_sepolicy(resolved, source_fd);
++    if (filtered_fd < 0) {
++        errno = saved_errno;
++        return source_fd;
++    }
++
++    // A memfd is initially writable so it can be populated. Reopen it with the
++    // requested read-only access before exposing it to the caller.
++    char fd_path[64];
++    snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", filtered_fd);
++    int result = raw_openat(fd_path, O_RDONLY | (flags & (O_CLOEXEC | O_LARGEFILE)));
++    if (result >= 0) register_fd(result);
++    custom_rom_hide_unregister_fd(filtered_fd);
++    raw_close(filtered_fd);
++    if (result >= 0) raw_close(source_fd);
++    errno = saved_errno;
++    return result >= 0 ? result : source_fd;
++}
++
++static const char* const kSpoofedEmptyProps[] = {
++    "ro.crdroid.version", "ro.lineage.version", "ro.lineage.build.version", "ro.cm.build.version",
++    "ro.modversion", "ro.aospa.build.variant", "ro.aospa.device", "ro.aospa.version",
++    "ro.aospa.version.major", "ro.aospa.version.minor", "init.svc_debug_pid.adb_root",
++    "init.svc.adb_root", "service.adb.root", nullptr
++};
++
++static bool is_hidden_prop(const char* name) {
++    if (strncmp(name, "ro.arrow.", sizeof("ro.arrow.") - 1) == 0) return true;
++    for (const char* const* p = kSpoofedEmptyProps; *p; ++p) {
++        if (strcmp(name, *p) == 0) return true;
++    }
++    return false;
++}
++
++struct PropOverride { const char* name; const char* value; };
++static const PropOverride kSpoofedValueProps[] = {
++    {"ro.debuggable", "0"},
++    {"ro.build.type", "user"},
++    {"ro.build.tags", "release-keys"},
++    {"ro.secure", "1"},
++    {"ro.adb.secure", "1"},
++    {nullptr, nullptr}
++};
++
++bool custom_rom_hide_should_spoof_prop(const char* name, char* value) {
++    if (!name || !value) return false;
++    if (reinterpret_cast<uintptr_t>(name) < 0x1000000) return false;
++    if (reinterpret_cast<uintptr_t>(value) < 0x1000000) return false;
++    if (!is_app_process()) return false;
++    if (is_hidden_prop(name)) { value[0] = '\0'; return true; }
++    if (size_t skip = custom_rom_hide_prop_value_skip(name, value)) {
++        memmove(value, value + skip, strlen(value + skip) + 1);
++        return true;
++    }
++    for (const PropOverride* o = kSpoofedValueProps; o->name; ++o) {
++        if (strcmp(name, o->name) == 0) { strcpy(value, o->value); return true; }
++    }
++    return false;
++}
++
++bool custom_rom_hide_should_hide_prop(const char* name) {
++    if (!name || reinterpret_cast<uintptr_t>(name) < 0x1000000) return false;
++    if (!is_app_process()) return false;
++    return is_hidden_prop(name);
++}
++
++size_t custom_rom_hide_prop_value_skip(const char* name, const char* value) {
++    static const char kPrefix[] = "arrow_";
++    if (!name || !value || !is_app_process()) return 0;
++    if (strcmp(name, "ro.build.flavor") != 0) return 0;
++    return strncmp(value, kPrefix, sizeof(kPrefix) - 1) == 0 ? sizeof(kPrefix) - 1 : 0;
++}
++
++const char* custom_rom_hide_get_prop_override(const char* name) {
++    if (!name || reinterpret_cast<uintptr_t>(name) < 0x1000000) return nullptr;
++    if (!is_app_process()) return nullptr;
++    for (const PropOverride* o = kSpoofedValueProps; o->name; ++o) {
++        if (strcmp(name, o->name) == 0) return o->value;
++    }
++    return nullptr;
++}
++
++bool custom_rom_hide_is_app_process() {
++    return is_app_process();
++}
++
++static const PartitionDevEntry* find_partition_entry(const char* path) {
++    if (!path) return nullptr;
++    char local[32];
++    if (safe_copy_string(path, local, sizeof(local)) < 0) return nullptr;
++    for (const PartitionDevEntry* e = kPartitionDmMap; e->path; ++e) {
++        if (strcmp(local, e->path) == 0) return e;
++    }
++    return nullptr;
++}
++
++static void normalize_statfs_type(struct statfs* sf) {
++    if (sf->f_type == static_cast<decltype(sf->f_type)>(OVERLAYFS_SUPER_MAGIC)) {
++        sf->f_type = static_cast<decltype(sf->f_type)>(EROFS_SUPER_MAGIC_V1);
++    }
++}
++
++void custom_rom_hide_spoof_stat(const char* path, struct stat* sb) {
++    if (!is_app_process() || !path || !sb) return;
++    const PartitionDevEntry* e = find_partition_entry(path);
++    if (e && major(sb->st_dev) != DM_MAJOR) sb->st_dev = makedev(DM_MAJOR, e->dm_minor);
++}
++
++void custom_rom_hide_spoof_statx(const char* path, struct statx* sx) {
++    if (!is_app_process() || !path || !sx) return;
++    const PartitionDevEntry* e = find_partition_entry(path);
++    if (e && sx->stx_dev_major != DM_MAJOR) {
++        sx->stx_dev_major = DM_MAJOR;
++        sx->stx_dev_minor = e->dm_minor;
++    }
++}
++
++void custom_rom_hide_spoof_statfs(const char* path, struct statfs* sf) {
++    if (!is_app_process() || !path || !sf) return;
++    normalize_statfs_type(sf);
++}
++
++void custom_rom_hide_spoof_fd_stat(int fd, struct stat* sb) {
++    if (fd < 0 || !sb) return;
++    if (!is_app_process()) return;
++
++    int saved_errno = errno;
++    if (is_tracked_fd(fd)) {
++        char real_path[512];
++        if (resolve_encoded_memfd_path(fd, real_path, sizeof(real_path))) {
++            struct stat real_sb;
++            if (raw_fstatat(AT_FDCWD, real_path, &real_sb, 0) == 0) {
++                *sb = real_sb;
++            }
++        }
++    } else if (S_ISDIR(sb->st_mode) && major(sb->st_dev) != DM_MAJOR) {
++        char fd_path[512];
++        if (resolve_fd_path(fd, fd_path, sizeof(fd_path))) {
++            custom_rom_hide_spoof_stat(fd_path, sb);
++        }
++    }
++    errno = saved_errno;
++}
++
++void custom_rom_hide_spoof_fd_statx(int fd, unsigned mask, struct statx* sx) {
++    if (fd < 0 || !sx) return;
++    if (!is_app_process()) return;
++
++    int saved_errno = errno;
++    if (is_tracked_fd(fd)) {
++        char real_path[512];
++        if (resolve_encoded_memfd_path(fd, real_path, sizeof(real_path))) {
++            struct statx real_sx;
++            if (raw_statx(AT_FDCWD, real_path, 0, mask, &real_sx) == 0) {
++                *sx = real_sx;
++            }
++        }
++    } else if ((sx->stx_mode == 0 || S_ISDIR(sx->stx_mode)) &&
++               sx->stx_dev_major != DM_MAJOR) {
++        char fd_path[512];
++        if (resolve_fd_path(fd, fd_path, sizeof(fd_path))) {
++            custom_rom_hide_spoof_statx(fd_path, sx);
++        }
++    }
++    errno = saved_errno;
++}
++
++void custom_rom_hide_spoof_fd_statfs(int fd, struct statfs* sf) {
++    if (fd < 0 || !sf) return;
++    if (!is_app_process()) return;
++
++    int saved_errno = errno;
++    if (is_tracked_fd(fd)) {
++        char real_path[512];
++        if (resolve_encoded_memfd_path(fd, real_path, sizeof(real_path))) {
++            struct statfs real_sf;
++            if (raw_statfs(real_path, &real_sf) == 0) {
++                *sf = real_sf;
++            } else {
++                sf->f_type = PROC_SUPER_MAGIC;
++            }
++        }
++    }
++    normalize_statfs_type(sf);
++    errno = saved_errno;
++}
+diff --git a/libc/bionic/custom_rom_hide.h b/libc/bionic/custom_rom_hide.h
+new file mode 100644
+index 0000000..096fa0d
+--- /dev/null
++++ b/libc/bionic/custom_rom_hide.h
+@@ -0,0 +1,59 @@
++/*
++ * Copyright (C) 2025-2026 AxionOS
++ * Copyright (C) 2026 VoltageOS
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <sys/cdefs.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <sys/types.h>
++#include <sys/stat.h>
++
++struct statfs;
++struct statx;
++
++__BEGIN_DECLS
++
++bool custom_rom_hide_is_app_process();
++
++void __libc_set_kernel_mount_view_uid(uid_t uid);
++
++bool custom_rom_hide_should_block(const char* path);
++bool custom_rom_hide_should_block_at(int dirfd, const char* path);
++bool custom_rom_hide_should_filter_dirent(int dirfd, const char* name);
++bool custom_rom_hide_is_empty_path(const char* path);
++
++void custom_rom_hide_spoof_stat(const char* path, struct stat* sb);
++void custom_rom_hide_spoof_statx(const char* path, struct statx* sx);
++void custom_rom_hide_spoof_statfs(const char* path, struct statfs* sf);
++void custom_rom_hide_spoof_fd_stat(int fd, struct stat* sb);
++void custom_rom_hide_spoof_fd_statx(int fd, unsigned mask, struct statx* sx);
++void custom_rom_hide_spoof_fd_statfs(int fd, struct statfs* sf);
++void custom_rom_hide_unregister_fd(int fd);
++void custom_rom_hide_transfer_fd(int old_fd, int new_fd);
++
++int custom_rom_hide_openat(int dirfd, const char* path, int flags, mode_t mode);
++
++bool custom_rom_hide_should_spoof_prop(const char* name, char* value);
++// Number of leading bytes of value that apps must not see, such as a ROM name.
++size_t custom_rom_hide_prop_value_skip(const char* name, const char* value);
++bool custom_rom_hide_should_hide_prop(const char* name);
++const char* custom_rom_hide_get_prop_override(const char* name);
++
++ssize_t custom_rom_hide_readlink_post(char* buf, size_t size, ssize_t ret);
++
++__END_DECLS
+diff --git a/libc/bionic/dirent.cpp b/libc/bionic/dirent.cpp
+index 8921ca0..1481df8 100644
+--- a/libc/bionic/dirent.cpp
++++ b/libc/bionic/dirent.cpp
+@@ -41,6 +41,7 @@
+ #include "private/bionic_fortify.h"
+ #include "private/ErrnoRestorer.h"
+ #include "private/ScopedPthreadMutexLocker.h"
++#include "custom_rom_hide.h"
+ 
+ extern "C" int __getdents64(unsigned int, dirent*, unsigned int);
+ 
+@@ -116,17 +117,22 @@ static bool __fill_DIR(DIR* d) {
+ }
+ 
+ static dirent* __readdir_locked(DIR* d) {
+-  if (d->available_bytes_ == 0 && !__fill_DIR(d)) {
+-    return nullptr;
++  while (true) {
++    if (d->available_bytes_ == 0 && !__fill_DIR(d)) {
++      return nullptr;
++    }
++
++    dirent* entry = d->next_;
++    d->next_ = reinterpret_cast<dirent*>(reinterpret_cast<char*>(entry) + entry->d_reclen);
++    d->available_bytes_ -= entry->d_reclen;
++    // The directory entry offset uses 0, 1, 2 instead of real file offset,
++    // so the value range of long type is enough.
++    d->current_pos_ = static_cast<long>(entry->d_off);
++
++    if (!custom_rom_hide_should_filter_dirent(d->fd_, entry->d_name)) {
++      return entry;
++    }
+   }
+-
+-  dirent* entry = d->next_;
+-  d->next_ = reinterpret_cast<dirent*>(reinterpret_cast<char*>(entry) + entry->d_reclen);
+-  d->available_bytes_ -= entry->d_reclen;
+-  // The directory entry offset uses 0, 1, 2 instead of real file offset,
+-  // so the value range of long type is enough.
+-  d->current_pos_ = static_cast<long>(entry->d_off);
+-  return entry;
+ }
+ 
+ dirent* readdir(DIR* d) {
+diff --git a/libc/bionic/dup.cpp b/libc/bionic/dup.cpp
+index d9e89a5..713c9bb 100644
+--- a/libc/bionic/dup.cpp
++++ b/libc/bionic/dup.cpp
+@@ -29,13 +29,16 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ 
++#include "custom_rom_hide.h"
+ #include "private/bionic_fdtrack.h"
+ 
+ extern "C" int __dup(int old_fd);
+ extern "C" int __dup3(int old_fd, int new_fd, int flags);
+ 
+ int dup(int old_fd) {
+-  return FDTRACK_CREATE(__dup(old_fd));
++  int new_fd = __dup(old_fd);
++  custom_rom_hide_transfer_fd(old_fd, new_fd);
++  return FDTRACK_CREATE(new_fd);
+ }
+ 
+ int dup2(int old_fd, int new_fd) {
+@@ -49,9 +52,13 @@ int dup2(int old_fd, int new_fd) {
+     return old_fd;
+   }
+ 
+-  return FDTRACK_CREATE(__dup3(old_fd, new_fd, 0));
++  int rc = __dup3(old_fd, new_fd, 0);
++  custom_rom_hide_transfer_fd(old_fd, rc);
++  return FDTRACK_CREATE(rc);
+ }
+ 
+ int dup3(int old_fd, int new_fd, int flags) {
+-  return FDTRACK_CREATE(__dup3(old_fd, new_fd, flags));
++  int rc = __dup3(old_fd, new_fd, flags);
++  custom_rom_hide_transfer_fd(old_fd, rc);
++  return FDTRACK_CREATE(rc);
+ }
+diff --git a/libc/bionic/faccessat.cpp b/libc/bionic/faccessat.cpp
+index 1f38107..24e5cbb 100644
+--- a/libc/bionic/faccessat.cpp
++++ b/libc/bionic/faccessat.cpp
+@@ -30,6 +30,8 @@
+ #include <unistd.h>
+ #include <errno.h>
+ 
++#include "custom_rom_hide.h"
++
+ extern "C" int __faccessat(int, const char*, int);
+ 
+ int faccessat(int dirfd, const char* pathname, int mode, int flags) {
+@@ -56,5 +58,15 @@ int faccessat(int dirfd, const char* pathname, int mode, int flags) {
+     return -1;
+   }
+ 
+-  return __faccessat(dirfd, pathname, mode);
++  int result = __faccessat(dirfd, pathname, mode);
++  if (result == -1) {
++    return -1;
++  }
++
++  if (custom_rom_hide_should_block_at(dirfd, pathname)) {
++    errno = ENOENT;
++    return -1;
++  }
++
++  return result;
+ }
+diff --git a/libc/bionic/fcntl.cpp b/libc/bionic/fcntl.cpp
+index 7730a15..3bc1fbe 100644
+--- a/libc/bionic/fcntl.cpp
++++ b/libc/bionic/fcntl.cpp
+@@ -29,6 +29,7 @@
+ #include <stdarg.h>
+ #include <fcntl.h>
+ 
++#include "custom_rom_hide.h"
+ #include "private/bionic_fdtrack.h"
+ #include "private/bionic_fortify.h"
+ 
+@@ -54,8 +55,10 @@ int fcntl(int fd, int cmd, ...) {
+   int rc = __fcntl64(fd, cmd, arg);
+ #endif
+   if (cmd == F_DUPFD) {
++    custom_rom_hide_transfer_fd(fd, rc);
+     return FDTRACK_CREATE_NAME("F_DUPFD", rc);
+   } else if (cmd == F_DUPFD_CLOEXEC) {
++    custom_rom_hide_transfer_fd(fd, rc);
+     return FDTRACK_CREATE_NAME("F_DUPFD_CLOEXEC", rc);
+   }
+   return rc;
+diff --git a/libc/bionic/fdsan.cpp b/libc/bionic/fdsan.cpp
+index 0b0678b..235d5bb 100644
+--- a/libc/bionic/fdsan.cpp
++++ b/libc/bionic/fdsan.cpp
+@@ -44,6 +44,7 @@
+ #include <platform/bionic/reserved_signals.h>
+ #include <sys/system_properties.h>
+ 
++#include "custom_rom_hide.h"
+ #include "private/bionic_fdtrack.h"
+ #include "private/bionic_globals.h"
+ #include "private/bionic_inline_raise.h"
+@@ -248,6 +249,7 @@ int android_fdsan_close_with_tag(int fd, uint64_t expected_tag) {
+   }
+ 
+   FDTRACK_CLOSE(fd);
++  custom_rom_hide_unregister_fd(fd);
+   FdEntry* fde = GetFdEntry(fd);
+   if (!fde) {
+     return __close(fd);
+diff --git a/libc/bionic/lstat.cpp b/libc/bionic/lstat.cpp
+index 84d17e2..6178486 100644
+--- a/libc/bionic/lstat.cpp
++++ b/libc/bionic/lstat.cpp
+@@ -26,12 +26,33 @@
+  * SUCH DAMAGE.
+  */
+ 
++#include <errno.h>
+ #include <fcntl.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <unistd.h>
+ 
++#include "custom_rom_hide.h"
++
++#if defined(__LP64__)
++extern "C" int __fstatat(int, const char*, struct stat*, int);
++#else
++extern "C" int __fstatat64(int, const char*, struct stat*, int);
++#endif
++
+ int lstat(const char* path, struct stat* sb) {
+-  return fstatat(AT_FDCWD, path, sb, AT_SYMLINK_NOFOLLOW);
++  if (custom_rom_hide_should_block(path)) {
++    errno = ENOENT;
++    return -1;
++  }
++#if defined(__LP64__)
++  int res = __fstatat(AT_FDCWD, path, sb, AT_SYMLINK_NOFOLLOW);
++#else
++  int res = __fstatat64(AT_FDCWD, path, sb, AT_SYMLINK_NOFOLLOW);
++#endif
++  if (res == 0) {
++    custom_rom_hide_spoof_stat(path, sb);
++  }
++  return res;
+ }
+ __strong_alias(lstat64, lstat);
+diff --git a/libc/bionic/open.cpp b/libc/bionic/open.cpp
+index bd8685a..5641177 100644
+--- a/libc/bionic/open.cpp
++++ b/libc/bionic/open.cpp
+@@ -26,6 +26,7 @@
+  * SUCH DAMAGE.
+  */
+ 
++#include <errno.h>
+ #include <fcntl.h>
+ #include <stdarg.h>
+ #include <stdlib.h>
+@@ -33,8 +34,7 @@
+ 
+ #include "private/bionic_fdtrack.h"
+ #include "private/bionic_fortify.h"
+-
+-extern "C" int __openat(int, const char*, int, int);
++#include "custom_rom_hide.h"
+ 
+ static inline int force_O_LARGEFILE(int flags) {
+ #if defined(__LP64__)
+@@ -63,13 +63,13 @@ int open(const char* pathname, int flags, ...) {
+     va_end(args);
+   }
+ 
+-  return FDTRACK_CREATE(__openat(AT_FDCWD, pathname, force_O_LARGEFILE(flags), mode));
++  return FDTRACK_CREATE(custom_rom_hide_openat(AT_FDCWD, pathname, force_O_LARGEFILE(flags), mode));
+ }
+ __strong_alias(open64, open);
+ 
+ int __open_2(const char* pathname, int flags) {
+   if (needs_mode(flags)) __fortify_fatal("open: called with O_CREAT/O_TMPFILE but no mode");
+-  return FDTRACK_CREATE_NAME("open", __openat(AT_FDCWD, pathname, force_O_LARGEFILE(flags), 0));
++  return FDTRACK_CREATE_NAME("open", custom_rom_hide_openat(AT_FDCWD, pathname, force_O_LARGEFILE(flags), 0));
+ }
+ 
+ int openat(int fd, const char *pathname, int flags, ...) {
+@@ -82,11 +82,11 @@ int openat(int fd, const char *pathname, int flags, ...) {
+     va_end(args);
+   }
+ 
+-  return FDTRACK_CREATE_NAME("openat", __openat(fd, pathname, force_O_LARGEFILE(flags), mode));
++  return FDTRACK_CREATE_NAME("openat", custom_rom_hide_openat(fd, pathname, force_O_LARGEFILE(flags), mode));
+ }
+ __strong_alias(openat64, openat);
+ 
+ int __openat_2(int fd, const char* pathname, int flags) {
+   if (needs_mode(flags)) __fortify_fatal("open: called with O_CREAT/O_TMPFILE but no mode");
+-  return FDTRACK_CREATE_NAME("openat", __openat(fd, pathname, force_O_LARGEFILE(flags), 0));
++  return FDTRACK_CREATE_NAME("openat", custom_rom_hide_openat(fd, pathname, force_O_LARGEFILE(flags), 0));
+ }
+diff --git a/libc/bionic/readlink.cpp b/libc/bionic/readlink.cpp
+index 3bb7bc1..f48129a 100644
+--- a/libc/bionic/readlink.cpp
++++ b/libc/bionic/readlink.cpp
+@@ -26,11 +26,32 @@
+  * SUCH DAMAGE.
+  */
+ 
++#include <errno.h>
+ #include <fcntl.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <unistd.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "custom_rom_hide.h"
++
++extern "C" ssize_t __readlinkat(int, const char*, char*, size_t);
+ 
+ ssize_t readlink(const char* path, char* buf, size_t size) {
++  if (custom_rom_hide_should_block(path)) {
++    errno = ENOENT;
++    return -1;
++  }
+   return readlinkat(AT_FDCWD, path, buf, size);
+ }
++
++ssize_t readlinkat(int dirfd, const char* path, char* buf, size_t size) {
++  if (custom_rom_hide_should_block_at(dirfd, path)) {
++    errno = ENOENT;
++    return -1;
++  }
++
++  ssize_t ret = __readlinkat(dirfd, path, buf, size);
++  return custom_rom_hide_readlink_post(buf, size, ret);
++}
+diff --git a/libc/bionic/stat.cpp b/libc/bionic/stat.cpp
+index e71d9d4..720c67a 100644
+--- a/libc/bionic/stat.cpp
++++ b/libc/bionic/stat.cpp
+@@ -26,12 +26,86 @@
+  * SUCH DAMAGE.
+  */
+ 
++#include <errno.h>
+ #include <fcntl.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <unistd.h>
+ 
++#include "custom_rom_hide.h"
++
++extern "C" int __statx(int, const char*, int, unsigned, struct statx*);
++#if defined(__LP64__)
++extern "C" int __fstatat(int, const char*, struct stat*, int);
++extern "C" int __fstat(int, struct stat*);
++#else
++extern "C" int __fstatat64(int, const char*, struct stat*, int);
++extern "C" int __fstat64(int, struct stat*);
++#endif
++
++static int raw_fstatat(int dirfd, const char* path, struct stat* sb, int flags) {
++#if defined(__LP64__)
++  return __fstatat(dirfd, path, sb, flags);
++#else
++  return __fstatat64(dirfd, path, sb, flags);
++#endif
++}
++
++int fstat(int fd, struct stat* sb) {
++#if defined(__LP64__)
++  int res = __fstat(fd, sb);
++#else
++  int res = __fstat64(fd, sb);
++#endif
++  if (res == 0) {
++    custom_rom_hide_spoof_fd_stat(fd, sb);
++  }
++  return res;
++}
++__strong_alias(fstat64, fstat);
++
++int fstatat(int dirfd, const char* path, struct stat* sb, int flags) {
++  if (custom_rom_hide_should_block_at(dirfd, path)) {
++    errno = ENOENT;
++    return -1;
++  }
++  int res = raw_fstatat(dirfd, path, sb, flags);
++  if (res == 0) {
++    if ((flags & AT_EMPTY_PATH) && custom_rom_hide_is_empty_path(path)) {
++      custom_rom_hide_spoof_fd_stat(dirfd, sb);
++    } else {
++      custom_rom_hide_spoof_stat(path, sb);
++    }
++  }
++  return res;
++}
++__strong_alias(fstatat64, fstatat);
++
+ int stat(const char* path, struct stat* sb) {
+-  return fstatat(AT_FDCWD, path, sb, 0);
++  if (custom_rom_hide_should_block(path)) {
++    errno = ENOENT;
++    return -1;
++  }
++  int res = raw_fstatat(AT_FDCWD, path, sb, 0);
++  if (res == 0) {
++    custom_rom_hide_spoof_stat(path, sb);
++  }
++  return res;
+ }
+ __strong_alias(stat64, stat);
++
++int statx(int dirfd, const char* path, int flags, unsigned mask, struct statx* buf) {
++  if (custom_rom_hide_should_block_at(dirfd, path)) {
++    errno = ENOENT;
++    return -1;
++  }
++  int res = __statx(dirfd, path, flags, mask, buf);
++  if (res == 0) {
++    if ((flags & AT_EMPTY_PATH) && custom_rom_hide_is_empty_path(path)) {
++      custom_rom_hide_spoof_fd_statx(dirfd, mask, buf);
++    } else {
++      custom_rom_hide_spoof_statx(path, buf);
++    }
++  }
++  return res;
++}
+diff --git a/libc/bionic/sys_statfs.cpp b/libc/bionic/sys_statfs.cpp
+index d78de2d..3594dae 100644
+--- a/libc/bionic/sys_statfs.cpp
++++ b/libc/bionic/sys_statfs.cpp
+@@ -14,8 +14,11 @@
+  * limitations under the License.
+  */
+ 
++#include <errno.h>
+ #include <sys/statfs.h>
+ 
++#include "custom_rom_hide.h"
++
+ // Paper over the fact that 32-bit kernels use fstatfs64/statfs64 with
+ // an extra argument, but 64-bit kernels don't have the "64" bit suffix or
+ // the extra size_t argument.
+@@ -39,16 +42,22 @@ int fstatfs(int fd, struct statfs* result) {
+   if (rc != 0) {
+     return rc;
+   }
++  custom_rom_hide_spoof_fd_statfs(fd, result);
+   result->f_flags &= ~ST_VALID;
+   return 0;
+ }
+ __strong_alias(fstatfs64, fstatfs);
+ 
+ int statfs(const char* path, struct statfs* result) {
++  if (custom_rom_hide_should_block(path)) {
++    errno = ENOENT;
++    return -1;
++  }
+   int rc = __statfs64(path, sizeof(*result), result);
+   if (rc != 0) {
+     return rc;
+   }
++  custom_rom_hide_spoof_statfs(path, result);
+   result->f_flags &= ~ST_VALID;
+   return 0;
+ }
+diff --git a/libc/bionic/system_property_api.cpp b/libc/bionic/system_property_api.cpp
+index 8fdea59..4131810 100644
+--- a/libc/bionic/system_property_api.cpp
++++ b/libc/bionic/system_property_api.cpp
+@@ -33,7 +33,10 @@
+ #include <system_properties/prop_area.h>
+ #include <system_properties/system_properties.h>
+ 
++#include <string.h>
++
+ #include "private/bionic_defs.h"
++#include "custom_rom_hide.h"
+ 
+ static SystemProperties system_properties;
+ static_assert(__is_trivially_constructible(SystemProperties),
+@@ -67,12 +70,64 @@ uint32_t __system_property_area_serial() {
+ 
+ __BIONIC_WEAK_FOR_NATIVE_BRIDGE
+ const prop_info* __system_property_find(const char* name) {
++  if (custom_rom_hide_should_hide_prop(name)) {
++    return nullptr;
++  }
+   return system_properties.Find(name);
+ }
+ 
+ __BIONIC_WEAK_FOR_NATIVE_BRIDGE
+ int __system_property_read(const prop_info* pi, char* name, char* value) {
+-  return system_properties.Read(pi, name, value);
++  int len = system_properties.Read(pi, name, value);
++  if (custom_rom_hide_should_spoof_prop(pi->name, value)) {
++    return strlen(value);
++  }
++  return len;
++}
++
++struct ReadCallbackOverrideCtx {
++    void (*original_callback)(void* cookie, const char* name, const char* value, uint32_t serial);
++    void* original_cookie;
++};
++
++static void read_callback_intercept(void* cookie, const char* name, const char* value,
++                                    uint32_t serial) {
++    auto* ctx = static_cast<ReadCallbackOverrideCtx*>(cookie);
++
++    if (!custom_rom_hide_is_app_process()) {
++        ctx->original_callback(ctx->original_cookie, name, value, serial);
++        return;
++    }
++
++    bool is_ro = (strncmp(name, "ro.", 3) == 0);
++
++    if (custom_rom_hide_should_hide_prop(name)) {
++        uint32_t fake_serial = is_ro ? 0 : (serial & 0xffffff);
++        ctx->original_callback(ctx->original_cookie, name, "", fake_serial);
++        return;
++    }
++
++    const char* override_val = custom_rom_hide_get_prop_override(name);
++    if (override_val) {
++        uint32_t len = strlen(override_val);
++        uint32_t fake_serial = serial;
++        if (is_ro) {
++            fake_serial = (len < PROP_VALUE_MAX) ? (len << 24) : ((50 << 24) | (1 << 16));
++        } else {
++            fake_serial = (serial & 0xffffff) | (len << 24);
++        }
++        ctx->original_callback(ctx->original_cookie, name, override_val, fake_serial);
++        return;
++    }
++
++    value += custom_rom_hide_prop_value_skip(name, value);
++    uint32_t final_serial = serial;
++    if (is_ro) {
++        uint32_t len = strlen(value);
++        final_serial = (len < PROP_VALUE_MAX) ? (len << 24) : ((50 << 24) | (1 << 16));
++    }
++
++    ctx->original_callback(ctx->original_cookie, name, value, final_serial);
+ }
+ 
+ __BIONIC_WEAK_FOR_NATIVE_BRIDGE
+@@ -80,12 +135,17 @@ void __system_property_read_callback(const prop_info* pi,
+                                      void (*callback)(void* cookie, const char* name,
+                                                       const char* value, uint32_t serial),
+                                      void* cookie) {
+-  return system_properties.ReadCallback(pi, callback, cookie);
++  ReadCallbackOverrideCtx ctx{callback, cookie};
++  return system_properties.ReadCallback(pi, read_callback_intercept, &ctx);
+ }
+ 
+ __BIONIC_WEAK_FOR_NATIVE_BRIDGE
+ int __system_property_get(const char* name, char* value) {
+-  return system_properties.Get(name, value);
++  int len = system_properties.Get(name, value);
++  if (custom_rom_hide_should_spoof_prop(name, value)) {
++    return strlen(value);
++  }
++  return len;
+ }
+ 
+ __BIONIC_WEAK_FOR_NATIVE_BRIDGE
+@@ -107,7 +167,38 @@ uint32_t __system_property_serial(const prop_info* pi) {
+   // __system_property_serial enforcing memory order, e.g., in case
+   // someone spins on the result of this function changing before
+   // loading some value.
+-  return atomic_load_explicit(&pi->serial, memory_order_acquire);
++  if (!pi) return 0;
++  uint32_t real_serial = atomic_load_explicit(&pi->serial, memory_order_acquire);
++
++  if (!custom_rom_hide_is_app_process()) return real_serial;
++
++  const char* name = pi->name;
++  bool is_ro = (strncmp(name, "ro.", 3) == 0);
++
++  if (custom_rom_hide_should_hide_prop(name)) {
++      return is_ro ? 0 : (real_serial & 0xffffff);
++  }
++
++  const char* override_val = custom_rom_hide_get_prop_override(name);
++  if (override_val) {
++      uint32_t len = strlen(override_val);
++      if (is_ro) {
++          return (len < PROP_VALUE_MAX) ? (len << 24) : ((50 << 24) | (1 << 16));
++      } else {
++          return (real_serial & 0xffffff) | (len << 24);
++      }
++  }
++
++  if (is_ro) {
++      if ((real_serial & (1 << 16)) != 0) {
++          return (50 << 24) | (1 << 16);
++      } else {
++          uint32_t len = (real_serial >> 24) - custom_rom_hide_prop_value_skip(name, pi->value);
++          return len << 24;
++      }
++  }
++
++  return real_serial;
+ }
+ 
+ __BIONIC_WEAK_FOR_NATIVE_BRIDGE
+@@ -123,12 +214,49 @@ bool __system_property_wait(const prop_info* pi, uint32_t old_serial, uint32_t*
+ 
+ __BIONIC_WEAK_FOR_NATIVE_BRIDGE
+ const prop_info* __system_property_find_nth(unsigned n) {
+-  return system_properties.FindNth(n);
++  if (!custom_rom_hide_is_app_process()) return system_properties.FindNth(n);
++  struct FindNthCtx {
++    unsigned remaining;
++    const prop_info* result;
++  } ctx{n, nullptr};
++  system_properties.Foreach([](const prop_info* pi, void* cookie) {
++    auto* ctx = static_cast<FindNthCtx*>(cookie);
++    if (ctx->result || custom_rom_hide_should_hide_prop(pi->name)) return;
++    if (ctx->remaining == 0) ctx->result = pi;
++    else --ctx->remaining;
++  }, &ctx);
++  return ctx.result;
++}
++
++struct ForeachOverrideCtx {
++    void (*original_callback)(const prop_info* pi, void* cookie);
++    void* original_cookie;
++};
++
++struct ForeachReadCtx {
++    const prop_info* pi;
++    ForeachOverrideCtx* foreach_ctx;
++};
++
++static void foreach_read_callback(void* cookie, const char* name, const char*, uint32_t) {
++    auto* ctx = static_cast<ForeachReadCtx*>(cookie);
++    if (custom_rom_hide_should_hide_prop(name)) {
++        return;
++    }
++    ctx->foreach_ctx->original_callback(ctx->pi, ctx->foreach_ctx->original_cookie);
++}
++
++static void foreach_callback_intercept(const prop_info* pi, void* cookie) {
++    auto* ctx = static_cast<ForeachOverrideCtx*>(cookie);
++    ForeachReadCtx read_ctx{pi, ctx};
++    system_properties.ReadCallback(pi, foreach_read_callback, &read_ctx);
+ }
+ 
+ __BIONIC_WEAK_FOR_NATIVE_BRIDGE
+ int __system_property_foreach(void (*propfn)(const prop_info* pi, void* cookie), void* cookie) {
+-  return system_properties.Foreach(propfn, cookie);
++    if (!propfn) return -1;
++    ForeachOverrideCtx ctx{propfn, cookie};
++    return system_properties.Foreach(foreach_callback_intercept, &ctx);
+ }
+ 
+ __BIONIC_WEAK_FOR_NATIVE_BRIDGE
+diff --git a/libc/libc.map.txt b/libc/libc.map.txt
+index 2c8ec07..3ceb167 100644
+--- a/libc/libc.map.txt
++++ b/libc/libc.map.txt
+@@ -1721,6 +1721,7 @@ LIBC_PRIVATE {
+     __gtsf2; # arm
+     __ledf2; # arm
+     __lesf2; # arm
++    __libc_set_kernel_mount_view_uid;
+     __lshrdi3; # arm
+     __ltdf2; # arm
+     __ltsf2; # arm
+diff --git a/tests/Android.bp b/tests/Android.bp
+index e9683ab..9ea3f80 100644
+--- a/tests/Android.bp
++++ b/tests/Android.bp
+@@ -1308,3 +1308,21 @@ cc_test_host {
+ }
+ 
+ subdirs = ["*"]
++
++// These checks use host credentials and proc files, with only the app UID query mocked.
++cc_test_host {
++    name: "custom_rom_hide_test",
++    compile_multilib: "64",
++    srcs: [
++        "custom_rom_hide_test.cpp",
++        ":custom_rom_hide_test_srcs",
++    ],
++    header_libs: ["libcutils_headers", "libc_llndk_headers"],
++    cflags: ["-Wall", "-Wextra", "-Werror"],
++    enabled: false,
++    target: {
++        linux_glibc: {
++            enabled: true,
++        },
++    },
++}
+diff --git a/tests/custom_rom_hide_test.cpp b/tests/custom_rom_hide_test.cpp
+new file mode 100644
+index 0000000..e78034e
+--- /dev/null
++++ b/tests/custom_rom_hide_test.cpp
+@@ -0,0 +1,315 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#include <gtest/gtest.h>
++
++#include <fcntl.h>
++#include <linux/magic.h>
++#include <signal.h>
++#include <sys/mman.h>
++#include <sys/resource.h>
++#include <sys/statfs.h>
++#include <unistd.h>
++
++#include <sstream>
++#include <string>
++
++#include "../libc/bionic/custom_rom_hide.h"
++
++// Exercise the app gate without changing the host process's credentials.
++extern "C" uid_t getuid() noexcept { return 10000; }
++
++namespace {
++class ScopedFd {
++ public:
++  explicit ScopedFd(int fd) : fd_(fd) {}
++  ~ScopedFd() {
++    custom_rom_hide_unregister_fd(fd_);
++    if (fd_ >= 0) close(fd_);
++  }
++  int get() const { return fd_; }
++ private:
++  int fd_;
++};
++
++class ScopedKernelMountView {
++ public:
++  explicit ScopedKernelMountView(uid_t uid) { __libc_set_kernel_mount_view_uid(uid); }
++  ~ScopedKernelMountView() { __libc_set_kernel_mount_view_uid(static_cast<uid_t>(-1)); }
++};
++
++std::string ReadAll(int fd) {
++  std::string out;
++  char buf[4096];
++  ssize_t n;
++  while ((n = read(fd, buf, sizeof(buf))) > 0) out.append(buf, n);
++  EXPECT_EQ(0, n);
++  return out;
++}
++
++std::string MountOptions(const std::string& mounts, const std::string& target) {
++  std::istringstream lines(mounts);
++  std::string line;
++  while (std::getline(lines, line)) {
++    std::istringstream fields(line);
++    std::string source, mount, type, options;
++    if (fields >> source >> mount >> type >> options && mount == target) return options;
++  }
++  return {};
++}
++}
++
++TEST(custom_rom_hide, equivalent_openat_paths) {
++  ScopedFd dir(open("/proc/self", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
++  ASSERT_GE(dir.get(), 0);
++  ScopedFd absolute(custom_rom_hide_openat(AT_FDCWD, "/proc/self/mounts", O_RDONLY, 0));
++  ScopedFd relative(custom_rom_hide_openat(dir.get(), "mounts", O_RDONLY, 0));
++  ScopedFd ignored_dirfd(custom_rom_hide_openat(-1, "/proc/self/mounts", O_RDONLY, 0));
++  ASSERT_GE(absolute.get(), 0);
++  ASSERT_GE(relative.get(), 0);
++  ASSERT_GE(ignored_dirfd.get(), 0);
++  std::string expected = ReadAll(absolute.get());
++  ASSERT_FALSE(expected.empty());
++  EXPECT_EQ(expected, ReadAll(relative.get()));
++  EXPECT_EQ(expected, ReadAll(ignored_dirfd.get()));
++}
++
++TEST(custom_rom_hide, substituted_descriptor_is_read_only) {
++  ScopedFd fd(custom_rom_hide_openat(AT_FDCWD, "/proc/self/mounts", O_RDONLY, 0));
++  ASSERT_GE(fd.get(), 0);
++  struct statfs fs;
++  ASSERT_EQ(0, fstatfs(fd.get(), &fs));
++  ASSERT_EQ(TMPFS_MAGIC, fs.f_type);
++  EXPECT_EQ(O_RDONLY, fcntl(fd.get(), F_GETFL) & O_ACCMODE);
++  errno = 0;
++  EXPECT_EQ(-1, write(fd.get(), "x", 1));
++  EXPECT_EQ(EBADF, errno);
++  EXPECT_FALSE(ReadAll(fd.get()).empty());
++}
++
++TEST(custom_rom_hide, cloexec_is_preserved) {
++  for (int flags : {O_RDONLY, O_RDONLY | O_CLOEXEC}) {
++    ScopedFd fd(custom_rom_hide_openat(AT_FDCWD, "/proc/self/mounts", flags, 0));
++    ASSERT_GE(fd.get(), 0);
++    EXPECT_EQ((flags & O_CLOEXEC) ? FD_CLOEXEC : 0, fcntl(fd.get(), F_GETFD) & FD_CLOEXEC);
++  }
++}
++
++TEST(custom_rom_hide, failed_substitution_returns_the_original_file) {
++  // Make writes to the memfd fail, as they do for domains that SELinux denies.
++  auto old_handler = signal(SIGXFSZ, SIG_IGN);
++  struct rlimit old_limit;
++  ASSERT_EQ(0, getrlimit(RLIMIT_FSIZE, &old_limit));
++  struct rlimit no_writes = {0, old_limit.rlim_max};
++  ASSERT_EQ(0, setrlimit(RLIMIT_FSIZE, &no_writes));
++  int mounts = custom_rom_hide_openat(AT_FDCWD, "/proc/self/mounts", O_RDONLY, 0);
++  int maps = custom_rom_hide_openat(AT_FDCWD, "/proc/self/maps", O_RDONLY, 0);
++  setrlimit(RLIMIT_FSIZE, &old_limit);
++  signal(SIGXFSZ, old_handler);
++
++  for (int raw_fd : {mounts, maps}) {
++    ScopedFd fd(raw_fd);
++    ASSERT_GE(fd.get(), 0);
++    struct statfs filesystem;
++    ASSERT_EQ(0, fstatfs(fd.get(), &filesystem));
++    EXPECT_EQ(PROC_SUPER_MAGIC, filesystem.f_type);
++    EXPECT_FALSE(ReadAll(fd.get()).empty());
++  }
++}
++
++TEST(custom_rom_hide, nofollow_rejects_a_symlink) {
++  errno = 0;
++  ScopedFd fd(custom_rom_hide_openat(AT_FDCWD, "/proc/mounts", O_RDONLY | O_NOFOLLOW, 0));
++  EXPECT_EQ(-1, fd.get());
++  EXPECT_EQ(ELOOP, errno);
++}
++
++TEST(custom_rom_hide, directory_flag_rejects_a_regular_file) {
++  errno = 0;
++  ScopedFd fd(custom_rom_hide_openat(AT_FDCWD, "/proc/self/maps", O_RDONLY | O_DIRECTORY, 0));
++  EXPECT_EQ(-1, fd.get());
++  EXPECT_EQ(ENOTDIR, errno);
++}
++
++TEST(custom_rom_hide, path_flag_preserves_the_original_object) {
++  ScopedFd fd(custom_rom_hide_openat(AT_FDCWD, "/proc/self/maps", O_PATH | O_CLOEXEC, 0));
++  ASSERT_GE(fd.get(), 0);
++  EXPECT_NE(0, fcntl(fd.get(), F_GETFL) & O_PATH);
++  struct statfs fs;
++  ASSERT_EQ(0, fstatfs(fd.get(), &fs));
++  EXPECT_EQ(PROC_SUPER_MAGIC, fs.f_type);
++}
++
++TEST(custom_rom_hide, smaps_preserves_proc_descriptor) {
++  ScopedFd fd(custom_rom_hide_openat(AT_FDCWD, "/proc/self/smaps", O_RDONLY, 0));
++  ASSERT_GE(fd.get(), 0);
++  struct statfs fs;
++  ASSERT_EQ(0, fstatfs(fd.get(), &fs));
++  EXPECT_EQ(PROC_SUPER_MAGIC, fs.f_type);
++}
++
++TEST(custom_rom_hide, writable_open_preserves_kernel_behavior) {
++  errno = 0;
++  ScopedFd native(open("/proc/self/mounts", O_RDWR));
++  int expected_errno = errno;
++  errno = 0;
++  ScopedFd actual(custom_rom_hide_openat(AT_FDCWD, "/proc/self/mounts", O_RDWR, 0));
++  if (native.get() < 0) {
++    EXPECT_EQ(-1, actual.get());
++    EXPECT_EQ(expected_errno, errno);
++  } else {
++    ASSERT_GE(actual.get(), 0);
++    struct statfs fs;
++    ASSERT_EQ(0, fstatfs(actual.get(), &fs));
++    EXPECT_EQ(PROC_SUPER_MAGIC, fs.f_type);
++    EXPECT_EQ(O_RDWR, fcntl(actual.get(), F_GETFL) & O_ACCMODE);
++  }
++}
++
++TEST(custom_rom_hide, non_partition_mount_options_are_unchanged) {
++  ScopedFd native(open("/proc/self/mounts", O_RDONLY));
++  ScopedFd filtered(custom_rom_hide_openat(AT_FDCWD, "/proc/self/mounts", O_RDONLY, 0));
++  ASSERT_GE(native.get(), 0);
++  ASSERT_GE(filtered.get(), 0);
++  std::string expected = MountOptions(ReadAll(native.get()), "/proc");
++  ASSERT_FALSE(expected.empty());
++  EXPECT_EQ(expected, MountOptions(ReadAll(filtered.get()), "/proc"));
++}
++
++TEST(custom_rom_hide, kernel_mount_view_preserves_proc_descriptor) {
++  ScopedKernelMountView mode(10000);
++  ScopedFd actual(custom_rom_hide_openat(AT_FDCWD, "/proc/self/mountinfo", O_RDONLY, 0));
++  ASSERT_GE(actual.get(), 0);
++  struct statfs filesystem;
++  ASSERT_EQ(0, fstatfs(actual.get(), &filesystem));
++  EXPECT_EQ(PROC_SUPER_MAGIC, filesystem.f_type);
++  EXPECT_FALSE(ReadAll(actual.get()).empty());
++}
++
++TEST(custom_rom_hide, kernel_mount_view_does_not_cross_users) {
++  ScopedKernelMountView mode(1010000);
++  ScopedFd actual(custom_rom_hide_openat(AT_FDCWD, "/proc/self/mounts", O_RDONLY, 0));
++  ASSERT_GE(actual.get(), 0);
++  struct statfs filesystem;
++  ASSERT_EQ(0, fstatfs(actual.get(), &filesystem));
++  EXPECT_EQ(TMPFS_MAGIC, filesystem.f_type);
++}
++
++TEST(custom_rom_hide, kernel_mount_view_reset_restores_legacy_filter) {
++  {
++    ScopedKernelMountView mode(10000);
++    ScopedFd actual(custom_rom_hide_openat(AT_FDCWD, "/proc/self/mounts", O_RDONLY, 0));
++    ASSERT_GE(actual.get(), 0);
++    struct statfs filesystem;
++    ASSERT_EQ(0, fstatfs(actual.get(), &filesystem));
++    EXPECT_EQ(PROC_SUPER_MAGIC, filesystem.f_type);
++  }
++  ScopedFd actual(custom_rom_hide_openat(AT_FDCWD, "/proc/self/mounts", O_RDONLY, 0));
++  ASSERT_GE(actual.get(), 0);
++  struct statfs filesystem;
++  ASSERT_EQ(0, fstatfs(actual.get(), &filesystem));
++  EXPECT_EQ(TMPFS_MAGIC, filesystem.f_type);
++}
++
++TEST(custom_rom_hide, shared_storage_folder_is_hidden) {
++  for (const char* path : {"/sdcard/MT2", "/sdcard/MT2/", "/sdcard/mt2/apks/a.apk", "/sdcard//./MT2",
++                           "/storage/emulated/0/MT2", "/storage/emulated/10/MT2/logs",
++                           "/storage/self/primary/MT2", "/data/media/0/MT2", "/mnt/sdcard/MT2",
++                           "/mnt/user/0/primary/MT2", "/mnt/user/0/emulated/0/MT2"}) {
++    EXPECT_TRUE(custom_rom_hide_should_block(path)) << path;
++  }
++  for (const char* path : {"/sdcard", "/sdcard/", "/sdcard/MT20", "/sdcard/MT", "/sdcard/Download/MT2",
++                           "/storage/emulated/0", "/storage/emulated/MT2", "/data/media/0/DCIM",
++                           "/data/data/bin.mt.plus/MT2", "/MT2"}) {
++    EXPECT_FALSE(custom_rom_hide_should_block(path)) << path;
++  }
++}
++
++TEST(custom_rom_hide, evolution_overlays_are_hidden) {
++  ScopedFd overlays(open("/product/overlay", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
++  if (overlays.get() < 0) GTEST_SKIP();
++  EXPECT_TRUE(custom_rom_hide_should_filter_dirent(overlays.get(), "NavbarEvolutionOverlay.apk"));
++  EXPECT_TRUE(custom_rom_hide_should_filter_dirent(overlays.get(), "org.evolution.overlay.apk"));
++  EXPECT_FALSE(custom_rom_hide_should_filter_dirent(overlays.get(),
++                                                    "NavigationBarModeGesturalNarrowBack"));
++}
++
++TEST(custom_rom_hide, arrow_properties_are_hidden) {
++  EXPECT_TRUE(custom_rom_hide_should_hide_prop("ro.arrow.version"));
++  EXPECT_TRUE(custom_rom_hide_should_hide_prop("ro.lineage.version"));
++  EXPECT_FALSE(custom_rom_hide_should_hide_prop("ro.arrowhead"));
++  EXPECT_FALSE(custom_rom_hide_should_hide_prop("ro.build.flavor"));
++
++  char value[92] = "arrow_spes-user";
++  EXPECT_TRUE(custom_rom_hide_should_spoof_prop("ro.build.flavor", value));
++  EXPECT_STREQ("spes-user", value);
++  EXPECT_FALSE(custom_rom_hide_should_spoof_prop("ro.build.flavor", value));
++  EXPECT_STREQ("spes-user", value);
++}
++
++TEST(custom_rom_hide, paths_are_read_up_to_an_unmapped_page) {
++  const size_t page = getpagesize();
++  char* map = static_cast<char*>(mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE,
++                                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
++  ASSERT_NE(MAP_FAILED, map);
++  ASSERT_EQ(0, munmap(map + page, page));
++
++  constexpr char kHidden[] = "/system/addon.d";
++  char* fits = map + page - sizeof(kHidden);
++  memcpy(fits, kHidden, sizeof(kHidden));
++  EXPECT_TRUE(custom_rom_hide_should_block(fits));
++
++  // Without room for the terminator, the string runs into the unmapped page.
++  char* unterminated = map + page - (sizeof(kHidden) - 1);
++  memcpy(unterminated, kHidden, sizeof(kHidden) - 1);
++  errno = 0;
++  EXPECT_FALSE(custom_rom_hide_should_block(unterminated));
++  EXPECT_FALSE(custom_rom_hide_should_block(map + page));
++  EXPECT_EQ(0, errno);
++  ASSERT_EQ(0, munmap(map, page));
++}
++
++TEST(custom_rom_hide, paths_may_cross_pages) {
++  const size_t page = getpagesize();
++  char* map = static_cast<char*>(mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE,
++                                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
++  ASSERT_NE(MAP_FAILED, map);
++  strcpy(map + page - 5, "/system/addon.d");
++  EXPECT_TRUE(custom_rom_hide_should_block(map + page - 5));
++  ASSERT_EQ(0, munmap(map, 2 * page));
++}
++
++TEST(custom_rom_hide, reading_a_path_does_not_copy_its_page) {
++  char name[] = "/tmp/custom_rom_hide_XXXXXX";
++  ScopedFd file(mkstemp(name));
++  ASSERT_GE(file.get(), 0);
++  unlink(name);
++  constexpr char kHidden[] = "/system/addon.d";
++  ASSERT_EQ(static_cast<ssize_t>(sizeof(kHidden)), write(file.get(), kHidden, sizeof(kHidden)));
++  void* map = mmap(nullptr, sizeof(kHidden), PROT_READ, MAP_PRIVATE, file.get(), 0);
++  ASSERT_NE(MAP_FAILED, map);
++  EXPECT_TRUE(custom_rom_hide_should_block(static_cast<const char*>(map)));
++
++  ScopedFd pagemap(open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC));
++  ASSERT_GE(pagemap.get(), 0);
++  uint64_t entry = 0;
++  const off_t offset = reinterpret_cast<uintptr_t>(map) / getpagesize() * sizeof(entry);
++  ASSERT_EQ(static_cast<ssize_t>(sizeof(entry)),
++            pread(pagemap.get(), &entry, sizeof(entry), offset));
++  EXPECT_TRUE(entry & (1ULL << 63)) << "page is not present";
++  EXPECT_TRUE(entry & (1ULL << 61)) << "page was copied from the file";
++  munmap(map, sizeof(kHidden));
++}
